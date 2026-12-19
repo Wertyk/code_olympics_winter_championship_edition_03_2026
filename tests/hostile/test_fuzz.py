@@ -1,14 +1,18 @@
 """Reproducible CLI fuzzing of text, syntax and individual fields of valid documents."""
 
 import json
+from pathlib import Path
 from random import Random
 from typing import Any
 
 import pytest
 
-from tests.strategies import draw_race
+from finishproof.adapters.certificate_json import certificate_from_bytes
+from tests.evidence import assert_evidence
+from tests.oracle.test_verifier_against_oracle import confirmed
+from tests.strategies import draw_race, race_from_file
 
-from .support import CALIBRATED, EXAMPLES, PROOF, ROOT, Document, command, encoded
+from .support import CALIBRATED, CONFLICT, EXAMPLES, PROOF, Document, Reply, command, encoded
 
 
 def random_text(rng: Random) -> bytes:
@@ -46,6 +50,22 @@ def damaged(document: Document, rng: Random, index: int) -> bytes:
     return encoded(document)
 
 
+def check_certificate(race: Path, data: bytes) -> Reply:
+    reply = command("verify", race, "-", data=data)
+    if reply.code == 4:
+        assert reply.answer(4)["result"] == "REJECTED"
+    if reply.code == 0:
+        answer = reply.answer()
+        proof = certificate_from_bytes(data, "-")
+        measured = json.loads(race.read_bytes())
+        assert answer["result"] == "VERIFIED"
+        assert [answer["a"], answer["b"]] == measured["query"]
+        assert answer["verdict"] == proof.verdict.value
+        assert confirmed(measured, proof)
+        assert_evidence(race_from_file(measured), proof, simple=False)
+    return reply
+
+
 @pytest.mark.parametrize(
     ("target", "seed", "exits"),
     [
@@ -56,12 +76,22 @@ def damaged(document: Document, rng: Random, index: int) -> bytes:
 )
 def test_fuzz_never_crashes(target: str, seed: int, exits: tuple[int, ...]) -> None:
     rng = Random(seed)
-    conflict = ROOT / "tests" / "adapters" / "contradiction.certificate.json"
+    contradiction = EXAMPLES / "contradiction.json"
+    if target == "certificate":
+        # Exercise acceptance even if every random edit invalidates its proof. A closed walk can repeat.
+        conflict = json.loads(CONFLICT.read_bytes())
+        conflict["conflict"] *= 2
+        assert check_certificate(contradiction, encoded(conflict)).code == 0
+        proof = json.loads(PROOF.read_bytes())
+        proof["scenarios"]["lower"] = {
+            "corrections": {"left": 1, "right": -1}, "times": {"A": 10002, "B": 10003},
+        }
+        assert check_certificate(CALIBRATED, encoded(proof)).code == 0
     for index in range(240):
         if target == "certificate":
-            race, proof = rng.choice([(CALIBRATED, PROOF), (EXAMPLES / "contradiction.json", conflict)])
-            data = damaged(json.loads(proof.read_bytes()), rng, index)
-            reply = command("verify", race, "-", data=data)
+            race, path = rng.choice([(CALIBRATED, PROOF), (contradiction, CONFLICT)])
+            data = damaged(json.loads(path.read_bytes()), rng, index)
+            reply = check_certificate(race, data)
         else:
             if target == "text":
                 data = random_text(rng)

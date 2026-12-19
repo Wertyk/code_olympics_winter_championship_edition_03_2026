@@ -22,6 +22,7 @@ EXAMPLES = ROOT / "examples"
 PHOTO = EXAMPLES / "photo_finish.json"
 CALIBRATED = EXAMPLES / "calibrated.json"
 PROOF = ROOT / "tests" / "adapters" / "photo_finish_k2.certificate.json"
+CONFLICT = PROOF.with_name("contradiction.certificate.json")
 Document = dict[str, Any]
 
 

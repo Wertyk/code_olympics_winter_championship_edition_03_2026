@@ -9,13 +9,17 @@ from pathlib import Path
 
 import pytest
 
+from finishproof import cli
 from finishproof.adapters import strict_json
+from finishproof.application.assumption import Assumption
+from finishproof.application.verify import CertificateReader, VerifyReport, verify_from
 from finishproof.domain import constraints, solver, threshold, verdict, verifier
 from finishproof.domain.model import Race, Verdict
 
 from .adapters import test_strict_json
 from .domain import test_constraints, test_solver, test_threshold, test_verdict
 from .domain import test_verifier as forgeries
+from .hostile import test_inputs
 from .oracle import test_solver_against_oracle as solver_checks
 
 
@@ -128,6 +132,21 @@ def test_the_one_clock_gap_detects_independent_corrections() -> None:
 )
 def test_a_forgery_detects_a_missing_verifier_check(skipped: str, check: Callable[[], None]) -> None:
     must_catch(verifier, skipped, lambda *args: (), check)
+
+
+@pytest.mark.parametrize(("data", "ignored"), [
+    (test_inputs.WRONG_VERDICT, verifier.Reason.R_VERDICT),
+    (test_inputs.VIOLATION, verifier.Reason.R_SCENARIO_VIOLATION),
+], ids=["verdict", "violation"])
+def test_cli_checks_catch_an_ignored_rejection(data: bytes, ignored: verifier.Reason) -> None:
+    def ignore_one(race: Race, read: CertificateReader, assumption: Assumption | None) -> VerifyReport:
+        report = verify_from(race, read, assumption)
+        if report.rejection and report.rejection.reason is ignored:
+            return replace(report, rejection=None)
+        return report
+
+    check = partial(test_inputs.test_proof_rejected, data, ignored.value)
+    must_catch(cli, "verify_from", ignore_one, check)
 
 
 def test_the_counterexample_detects_a_wrong_limit_label() -> None:

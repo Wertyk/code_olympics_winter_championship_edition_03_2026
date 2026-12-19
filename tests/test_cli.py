@@ -13,6 +13,7 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from hypothesis import example as explicit_case
@@ -22,9 +23,12 @@ from hypothesis import strategies as st
 from finishproof.adapters.race_json import read_race
 from finishproof.cli import main
 from finishproof.domain.model import Scenario
-from finishproof.domain.verifier import verify_scenario
+from finishproof.domain.verifier import verify, verify_scenario
 
-from .hostile.support import captured_command
+from .adapters.test_certificate_json import PHOTO_FINISH_K2
+from .domain.races import photo_finish
+from .evidence import assert_reaches
+from .hostile.support import PROOF, captured_command
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
@@ -157,9 +161,10 @@ def test_audit_reports_the_worked_gap_and_writes_a_verifiable_certificate(
         assert first == text.splitlines()[0]
     claim = {
         "UNDECIDED": "A or B may have won", "A_PROVEN": "A won", "TIE_PROVEN": "A and B tied",
-        "INCONSISTENT": "the measurements contradict each other",
+        "INCONSISTENT": "The measurements contradict each other",
     }[verdict]
-    assert f"proves that {claim} ({verdict})" in first
+    assert first.startswith(f"VERIFIED  {claim},")
+    assert first.endswith(f"and the certificate proves it ({verdict}).")
     assert ("conflict" if gap is None else "chain") in text.lower()
 
 
@@ -238,9 +243,12 @@ def test_verify_names_the_winner_of_the_audited_query(
     audit = run(tmp_path, "audit", "-", "--proof", "proof", data=data)
     assert audit.startswith(verdict + "  ") and winner in audit.splitlines()[0]
     checked = run(tmp_path, "verify", "-", "proof", data=data)
+    if claim == "won":
+        assert audit.splitlines()[0].startswith(f"{verdict}  {winner} won")
+        assert checked.splitlines()[0].startswith(f"VERIFIED  {winner} won,")
     headline = " ".join(line.strip() for line in checked.splitlines()[:-1])
     assert headline.startswith("VERIFIED  ") and headline.endswith(f"({verdict}).")
-    assert f"proves that {winner} {claim}" in headline
+    assert f"{winner} {claim}, and the certificate proves it" in headline
     answer = document(tmp_path, "verify", "-", "proof", data=data)
     assert [answer["a"], answer["b"]] == race["query"]
     assert (answer["result"], answer["verdict"]) == ("VERIFIED", verdict)
@@ -288,6 +296,20 @@ def check_threshold_certificates(cwd: Path, race: Path, answer: Document) -> Non
         assert result["assume"] == {"sync": answer["sync"], "k": k}
 
     check(answer["certificate"], answer["certificate_k"])
+    measured = read_race(race)
+    counter = answer["counterexample"]
+    if answer["result"] == "AT_MOST":
+        next_k = answer["k"] + 1
+        assert counter["k"] == next_k and type(counter["gap"]) is int
+        scenario = Scenario(**counter["scenario"])
+        assert_reaches(measured.with_sync_limit(answer["sync"], next_k), scenario, counter["gap"])
+        first, second = measured.query.first, measured.query.second
+        winner = answer["winner"]
+        assert winner in (first, second)
+        other = second if winner == first else first
+        assert scenario.times[winner] >= scenario.times[other]
+    else:
+        assert counter is None
     minimum = answer["smallest_consistent_k"]
     witness = answer["smallest_consistent_scenario"]
     if minimum is None:
@@ -295,7 +317,7 @@ def check_threshold_certificates(cwd: Path, race: Path, answer: Document) -> Non
     else:
         assert type(minimum) is int and 0 <= minimum <= K
         assert isinstance(witness, dict) and list(witness) == ["corrections", "times"]
-        limited = read_race(race).with_sync_limit(answer["sync"], minimum)
+        limited = measured.with_sync_limit(answer["sync"], minimum)
         rejection = verify_scenario(limited, Scenario(**witness))
         assert rejection is None, rejection.reason.value
     if minimum:
@@ -324,9 +346,12 @@ def test_threshold_replaces_the_file_range_and_a_tie_is_possible_one_ms_later(
     check_threshold_certificates(tmp_path, race, answer)
     with pytest.raises(AssertionError):
         check_threshold_certificates(tmp_path, race, {**answer, "smallest_consistent_k": 1})
+    counter["scenario"]["corrections"] = {}
+    with pytest.raises(AssertionError):
+        check_threshold_certificates(tmp_path, race, answer)
     text = run(tmp_path, "threshold", race, "--sync", "s1")
-    assert "AT_MOST" in text and "s1" in text
-    assert re.search(r"k\s*=\s*2.*A_PROVEN", text)
+    assert text.splitlines()[0].startswith("AT_MOST  A wins whenever sync s1 holds within 2 ms.")
+    assert "At k = 2 ms   A won (A_PROVEN), gap [1, 9] ms" in text
     assert re.search(r"k\s*=\s*3.*tie", text, re.I)
 
 
@@ -375,8 +400,24 @@ def test_threshold_distinguishes_the_second_winner_from_an_event_named_b(tmp_pat
     race["query"] = ["B", winner]
     race["observations"][0]["event"] = winner
     text = run(tmp_path, "threshold", "-", "--sync", "s1", data=encoded(race))
+    assert text.splitlines()[0].startswith(f"AT_MOST  {winner} wins")
     first, _ = opening(text.splitlines(), "AT_MOST")
     assert first.startswith(f"AT_MOST  {winner} ") and "2 ms" in first
+
+
+@pytest.mark.parametrize(("query", "reading", "unbeaten"), [
+    (["B", "A"], 10002, "A"),
+    (["A", "B"], 9998, "B"),
+])
+def test_threshold_names_the_unbeaten_event_for_identical_gap_bounds(
+    tmp_path: Path, query: list[str], reading: int, unbeaten: str
+) -> None:
+    race = example(PHOTO)
+    race["query"] = query
+    race["observations"][1]["reading"] = reading
+    text = run(tmp_path, "threshold", "-", "--sync", "s1", data=encoded(race))
+    assert text.startswith("NEVER  ")
+    assert f"At k = 0 ms   {unbeaten} won or tied (B_OR_TIE), gap [-4, 0] ms" in text
 
 
 def test_threshold_names_the_winner_with_both_thirteen_digit_limits(tmp_path: Path) -> None:
@@ -759,7 +800,31 @@ def test_verify_checks_the_query_before_opening_the_certificate(tmp_path: Path) 
     race = example(PHOTO)
     race["query"] = ["A", "A"]
     error = run(tmp_path, "verify", "-", "missing", data=encoded(race), code=2)
-    assert error.startswith("error[E_QUERY] $.query")
+    assert error.startswith("error[E_QUERY] $.query[1]:")
+
+
+def test_verification_checks_the_last_race_rule_before_reading_the_certificate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    race = example(PHOTO)
+    race["query"] = ["A", "A"]
+    path = tmp_path / "race.json"
+    path.write_bytes(encoded(race))
+    with io.TextIOWrapper(io.BytesIO(b"bad certificate")) as source:
+        monkeypatch.setattr(sys, "stdin", source)
+        assert main(["verify", str(path), "-"]) == 2
+        assert source.buffer.tell() == 0
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err.startswith("error[E_QUERY] $.query[1]:")
+    error = run(tmp_path, "verify", path, "missing.json", code=2)
+    assert error.startswith("error[E_QUERY] $.query[1]:")
+
+
+def test_verification_reads_both_inputs_when_the_race_is_valid() -> None:
+    with patch("finishproof.application.verify.check", wraps=verify) as check:
+        reply = captured_command(["verify", "-", str(PROOF), "--json"], CALIBRATED.read_bytes())
+    assert reply.answer()["result"] == "VERIFIED"
+    check.assert_called_once_with(photo_finish(-2, 2), PHOTO_FINISH_K2)
 
 
 @pytest.mark.parametrize("value", ["s1=x", "s1=-1", "unknown=2000000000001", "=2"])
@@ -918,6 +983,24 @@ def test_a_full_output_stream_is_an_io_error(
     assert code == 2
     error = capsys.readouterr().err
     assert error.startswith("error[E_IO] standard output:") and "cannot be written" in error
+
+
+def test_a_write_failure_leaves_only_the_start_of_the_answer_on_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prefix = b"A_PROVEN  A won"
+
+    class FullAfterPrefix(io.BytesIO):
+        def write(self, data: bytes | memoryview) -> int:
+            if self.tell():
+                raise OSError(errno.ENOSPC, "disk full")
+            return super().write(data[:len(prefix)])
+
+    with io.TextIOWrapper(FullAfterPrefix()) as stream, monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", stream)
+        assert main(["audit", str(CALIBRATED)]) == 2
+        assert stream.buffer.getvalue() == prefix
+    assert capsys.readouterr().err.startswith("error[E_IO] standard output:")
 
 
 @pytest.mark.skipif(not Path("/dev/full").is_char_device(), reason="requires the full device")

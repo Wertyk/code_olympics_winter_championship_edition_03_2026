@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from .support import CALIBRATED, PHOTO, PROOF, ROOT, Reply, changed, command, encoded
+from .support import CALIBRATED, CONFLICT, PHOTO, PROOF, ROOT, Reply, changed, command, encoded
 
 
 def reading(token: bytes) -> bytes:
@@ -158,6 +158,21 @@ def test_proof_input_error(data: bytes, error: str) -> None:
     command("verify", CALIBRATED, "-", data=data).error(error)
 
 
+def missing_tie_at_three() -> bytes:
+    # Section 6.1 uses the same steps at k = 3. The lower scenario also witnesses the missing tie.
+    proof = json.loads(PROOF.read_bytes())
+    proof.update(verdict="A_OR_TIE", gap=[0, 10])
+    for bound, correction in (("lower", -1), ("upper", 1)):
+        scenario = proof["scenarios"][bound]
+        scenario["corrections"]["right"] = correction
+        scenario["times"]["B"] += correction
+    return encoded(proof)
+
+
+WRONG_VERDICT = changed(PROOF, "B_PROVEN", "verdict")
+VIOLATION = changed(PROOF, 0, "scenarios", "lower", "corrections", "left")
+
+
 @pytest.mark.parametrize(
     ("data", "reason"),
     [
@@ -168,8 +183,22 @@ def test_proof_input_error(data: bytes, error: str) -> None:
         ),
         pytest.param(changed(PROOF, 0, "scenarios", "lower", "times", "X"), "R_SCENARIO_SHAPE", id="A-03"),
         pytest.param(changed(PROOF, ["B", "A"], "query"), "R_QUERY", id="A-04"),
+        pytest.param(changed(PROOF, "s2", "chains", "lower", 1, "id"), "R_UNKNOWN_STEP", id="M-29"),
+        pytest.param(changed(PROOF, 2, "gap", 0), "R_CHAIN_WEIGHT", id="M-30"),
+        pytest.param(VIOLATION, "R_SCENARIO_VIOLATION", id="M-31"),
+        pytest.param(
+            changed(PROOF, json.loads(PROOF.read_bytes())["scenarios"]["upper"], "scenarios", "lower"),
+            "R_SCENARIO_GAP", id="M-32",
+        ),
+        pytest.param(missing_tie_at_three(), "R_TIE", id="M-33"),
+        pytest.param(WRONG_VERDICT, "R_VERDICT", id="M-34"),
+        pytest.param(CONFLICT.read_bytes(), "R_CYCLE_WEIGHT", id="M-35"),
     ],
 )
 def test_proof_rejected(data: bytes, reason: str) -> None:
-    answer = command("verify", CALIBRATED, "-", data=data).answer(4)
+    options = ("--assume", "s1=3") if reason == "R_TIE" else ()
+    answer = command("verify", CALIBRATED, "-", *options, data=data).answer(4)
     assert (answer["result"], answer["reason"]) == ("REJECTED", reason)
+    proof = json.loads(data)
+    assert answer["verdict"] == proof["verdict"]
+    assert [answer["a"], answer["b"]] == proof["query"]

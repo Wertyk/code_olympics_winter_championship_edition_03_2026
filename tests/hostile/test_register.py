@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from finishproof.domain.verifier import Reason
+
 ROOT = Path(__file__).resolve().parents[2]
 CATEGORIES = {"Empty": "E", "Malformed": "M", "Huge": "H", "Ambiguous": "A"}
 
@@ -72,6 +74,8 @@ def test_register_matches_every_collected_case(request: pytest.FixtureRequest) -
         tests[identifier] = test, expected[line]
     page = (ROOT / "EDGE_CASES.md").read_text(encoding="utf-8")
     assert register(page) == tests
+    reasons = {expected for test, expected in tests.values() if test == "test_proof_rejected"}
+    assert reasons == {reason.value for reason in Reason}
     for original, wrong in (
         ("E_EMPTY", "E_TYPE"), ("R_QUERY", "R_VERDICT"), ("A_PROVEN", "B_PROVEN"),
         ("Exit 2", "Exit 3"), ("Exit 0, 2 or 4", "Exit 0, 2 or 3"), ("[−9, −1]", "[−9, 0]"),

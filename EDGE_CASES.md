@@ -1,24 +1,23 @@
 # FinishProof edge cases
 
-Each row names one pytest parameter in [tests/hostile](tests/hostile). Run one with
-`python3 run_tests.py tests/hostile -k H-02`. Section numbers refer to [SPEC.md](SPEC.md).
-Under §8, input errors exit 2 with empty stdout. Rejections exit 4 with a reason on stdout.
-Audit and threshold exit 3 for inconsistent measurements. Other answers exit 0.
+Run a [case](tests/hostile) with `python3 run_tests.py tests/hostile -k H-02`.
+Under [§8](SPEC.md#8-command-line), input and I/O errors exit 2 with empty stdout unless writing fails.
+Rejections exit 4, inconsistent audits and thresholds exit 3, other answers exit 0.
 
 ## Empty
 
 | ID | Case | Expected result | Test |
 |---|---|---|---|
 | E-01 | Zero-byte race | `E_EMPTY` §3.3 | `test_race_error` |
-| E-02 | Only spaces, tabs and line breaks | `E_EMPTY` §3.3 | `test_race_error` |
-| E-03 | Empty object as the race | `E_FIELD` §3.3 | `test_race_error` |
-| E-04 | Empty array as the race | `E_TYPE` §3.3 | `test_race_error` |
-| E-05 | Query has no entries | `E_TYPE` §3.3 | `test_race_error` |
-| E-06 | No observations define the queried events | `E_REFERENCE` §3.3 | `test_race_error` |
-| E-07 | Empty certificate after a valid race | `E_EMPTY` §3.3 | `test_proof_input_error` |
+| E-02 | Whitespace only | `E_EMPTY` §3.3 | `test_race_error` |
+| E-03 | Race `{}` | `E_FIELD` §3.3 | `test_race_error` |
+| E-04 | Race `[]` | `E_TYPE` §3.3 | `test_race_error` |
+| E-05 | Empty query | `E_TYPE` §3.3 | `test_race_error` |
+| E-06 | No observations | `E_REFERENCE` §3.3 | `test_race_error` |
+| E-07 | Empty certificate | `E_EMPTY` §3.3 | `test_proof_input_error` |
 | E-08 | No command | Exit 2 §8 | `test_usage_error` |
-| E-09 | Valid scenarios but an empty lower chain | `R_BROKEN_CHAIN` §5.4 | `test_proof_rejected` |
-| E-10 | Conflict certificate with an empty conflict | `R_OPEN_CYCLE` §5.4 | `test_proof_rejected` |
+| E-09 | Empty lower chain | `R_BROKEN_CHAIN` §5.4 | `test_proof_rejected` |
+| E-10 | Empty conflict | `R_OPEN_CYCLE` §5.4 | `test_proof_rejected` |
 
 ## Malformed
 
@@ -47,22 +46,25 @@ Audit and threshold exit 3 for inconsistent measurements. Other answers exit 0.
 | M-21 | Null lower scenario | `E_TYPE` §5.3 | `test_proof_input_error` |
 | M-22 | Random text and bytes | Exit 0, 2 or 3 §8 | `test_fuzz_never_crashes` |
 | M-23 | Damage generated races | Exit 0, 2 or 3 §8 | `test_fuzz_never_crashes` |
-| M-24 | Damage both proof variants | Exit 0, 2 or 4 §8 | `test_fuzz_never_crashes` |
+| M-24 | Damage both proofs, check accepted claims | Exit 0, 2 or 4 §5.4, §8 | `test_fuzz_never_crashes` |
 | M-25 | Give `--assume` twice | Exit 2 §8 | `test_usage_error` |
 | M-26 | Replace race via `-`, `/dev/stdin`, `/dev/fd/0` | `E_IO` §8 | `test_redirected_race_is_preserved` |
 | M-27 | Second object after a pause on non-blocking stdin | `E_JSON` §3.2 | `test_verify_waits_for_eof` |
 | M-28 | Unknown sync and absent certificate | `E_REFERENCE` §3.3 | `test_assumption_precedes_proof` |
+| M-29 | Absent sync step | `R_UNKNOWN_STEP` §5.4 | `test_proof_rejected` |
+| M-30 | Claim 2 instead of 1 | `R_CHAIN_WEIGHT` §5.4 | `test_proof_rejected` |
+| M-31 | Break o1 | `R_SCENARIO_VIOLATION` §5.4 | `test_proof_rejected` |
+| M-32 | Upper witness for lower bound | `R_SCENARIO_GAP` §5.4 | `test_proof_rejected` |
+| M-33 | Missing tie at k = 3 | `R_TIE` §5.4 | `test_proof_rejected` |
+| M-34 | Claim B won with gap [1, 9] | `R_VERDICT` §5.4 | `test_proof_rejected` |
+| M-35 | Conflict weighs +6 | `R_CYCLE_WEIGHT` §5.4 | `test_proof_rejected` |
 
 ## Huge
 
-The full race uses 65,536 bytes, 64 clocks and events combined, 256 measurements, a 64-character ID,
-and readings of ±10¹². The full proof uses 262,144 bytes and a 5,003-step upper chain.
-H-01 through H-03 and H-12 through H-17 include startup in the §3.1 deadlines of 2 seconds for audit and
-verify and 10 seconds for threshold. Each slow invalid input goes through all three commands.
-
-The file shapes stop at four levels. A correction is bounded by 10¹², a time by 3 × 10¹² and a gap by
-6 × 10¹² in absolute value (§2). H-10 and H-12 therefore check that the depth and number limits let
-the input reach the field check and the verifier, respectively.
+The full race uses 65,536 bytes, 64 clocks and events, 256 measurements, a 64-character ID
+and readings of ±10¹². The 262,144-byte proof has a 5,003-step upper chain.
+H-01–03 and H-12–17 time startup too (§3.1). H-10 and H-12 reach field and proof checks
+at the depth and number limits.
 
 | ID | Case | Expected result | Test |
 |---|---|---|---|
