@@ -135,7 +135,8 @@ Stage 1 checks in the order shown. Stage 3 looks at `version` before anything el
 reported as `E_VERSION`. If one stage has several errors, the same file always gives the same one.
 A `unit` that is not a string is `E_TYPE`, and any other string than `"ms"` is `E_UNIT`; `version` likewise.
 
-A certificate file goes through stages 1 to 3. `verify` checks the race file completely, and then
+A certificate file goes through stages 1 to 3. A malformed argument is
+reported before any file is opened. `verify` then checks the race file completely, and whether it has the sync of
 `--assume`, before it opens the certificate.
 
 A message has the form `error[CODE] LOCATION: explanation`. The location is a line and a column for `E_DEPTH` and
@@ -401,7 +402,8 @@ finishproof --version
 - If standard output is closed early, the program stops without a traceback. If it cannot be written for another reason,
   such as a full disk, that is `E_IO`.
 - `--help` also works after a command. Without a command the same help goes to standard error, with exit code 2.
-- The first line of a text answer is the result in capitals and one sentence that says it in words. After an assumption it
+- The first line of a text answer is the result in capitals and one sentence that says it in words, with the real names of
+  the events. Further down, long names may be replaced by `#A`, `#B` and similar aliases, which the report explains. After an assumption it
   is preceded by the line that names the assumption.
 
 | Exit code | Meaning |
