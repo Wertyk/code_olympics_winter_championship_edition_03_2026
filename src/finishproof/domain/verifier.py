@@ -48,7 +48,7 @@ class Reason(Enum):
 @dataclass(frozen=True, slots=True)
 class Rejection:
     """Why a certificate does not prove its verdict. `detail` is one sentence with the numbers or names that
-    show it; names taken from the input are quoted in printable ASCII and cut to 40 characters."""
+    show it. Names taken from the input are quoted in printable ASCII and cut to 64 characters."""
 
     reason: Reason
     detail: str
@@ -416,12 +416,12 @@ def _verdict_of(lower: int, upper: int) -> Verdict | None:
 # Text
 
 
-_SHOWN_LENGTH = 40
+_SHOWN_LENGTH = 64
 _SHOWN_DIGITS = 20
 
 
 def _shown(name: str) -> str:
-    """A name taken from the input, quoted, in printable ASCII and at most 40 characters long, so that a
+    """A name taken from the input, quoted, in printable ASCII and at most 64 characters long, so that a
     certificate cannot put control characters or pages of text into a detail."""
     escaped = ascii(name)[1:-1]
     if len(escaped) > _SHOWN_LENGTH:

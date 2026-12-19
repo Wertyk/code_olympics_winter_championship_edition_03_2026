@@ -395,7 +395,7 @@ def test_a_step_that_names_no_measurement_of_its_kind_is_rejected_as_unknown(cha
     assert rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed).reason is Reason.R_UNKNOWN_STEP
 
 
-def test_a_name_from_the_certificate_appears_in_the_detail_as_printable_ascii_cut_to_40_characters() -> None:
+def test_a_name_from_the_certificate_appears_in_the_detail_as_printable_ascii_cut_to_64_characters() -> None:
     # A control sequence that would colour a terminal, and a name far longer than any identifier.
     unknown = step("sync", "\u00e9\n\x1b[31m" + "x" * 100, "lower")
     changed = with_chains(PHOTO_FINISH_K2, lower=(LOWER_CHAIN_K2[0], unknown, LOWER_CHAIN_K2[2]))
@@ -403,20 +403,30 @@ def test_a_name_from_the_certificate_appears_in_the_detail_as_printable_ascii_cu
     assert found.reason is Reason.R_UNKNOWN_STEP
     assert found.detail.isascii() and found.detail.isprintable()
     (shown,) = re.findall(r"'([^']*)'", found.detail)
-    assert len(shown) <= 40
+    assert len(shown) == 64 and shown.endswith("...")
     assert shown.startswith("\\xe9\\n\\x1b[31mxxx")
 
 
-@pytest.mark.parametrize("length", [40, 41, 64])
-def test_an_unknown_step_name_is_cut_only_beyond_40_characters(length: int) -> None:
+@pytest.mark.parametrize("length", [40, 41, 64, 65])
+def test_an_unknown_step_name_is_cut_only_beyond_64_characters(length: int) -> None:
     name = "z" * length
     changed = ConflictCertificate(QUERY, (step("clock", name, "lower"),))
     found = rejection(photo_finish(10, 12), CONTRADICTION, changed)
     assert found.reason is Reason.R_UNKNOWN_STEP
     (shown,) = re.findall(r"'([^']*)'", found.detail)
-    assert len(shown) == 40
-    if length == 40:
-        assert shown == name
+    assert shown == (name if length <= 64 else name[:61] + "...")
+
+
+def test_a_sync_violation_distinguishes_clocks_that_differ_only_at_character_41() -> None:
+    left, right = ("c" * 40 + letter + "z" * 23 for letter in "LR")
+    race_ = race(
+        [clock(left, -2, 2), clock(right, -2, 2)],
+        [observation("o1", "A", left, 0, 0), observation("o2", "B", right, 0, 0)],
+        [sync("s1", left, right, 0, 0)],
+    )
+    found = verify_scenario(race_, scenario({left: 0, right: 1}, {"A": 0, "B": 1}))
+    assert found is not None and found.reason is Reason.R_SCENARIO_VIOLATION
+    assert {left, right} <= words(found.detail)
 
 
 def test_an_unknown_step_in_a_conflict_is_rejected_as_unknown() -> None:

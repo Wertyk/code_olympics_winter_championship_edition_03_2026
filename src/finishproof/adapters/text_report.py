@@ -294,7 +294,7 @@ def _claim(query: Query, verdict: Verdict) -> str:
         Verdict.A_OR_TIE: f"{a} won or tied",
         Verdict.B_OR_TIE: f"{b} won or tied",
         Verdict.UNDECIDED: f"{a} or {b} may have won",
-        Verdict.INCONSISTENT: "the measurements contradict each other",
+        Verdict.INCONSISTENT: "The measurements contradict each other",
     }[verdict]
 
 
@@ -302,10 +302,12 @@ def verify(report: VerifyReport) -> str:
     claim = _claim(report.query, report.verdict)
     if report.rejection is not None:
         reason = report.rejection.reason.value
+        if report.verdict is Verdict.INCONSISTENT:
+            claim = claim.lower()
         lines = [f"REJECTED  The certificate does not prove that {claim} ({reason})."]
         lines.append(fill(report.rejection.detail, width=70, break_on_hyphens=False))
     else:
-        lines = [f"VERIFIED  The certificate proves that {claim} ({report.verdict.value})."]
+        lines = [f"VERIFIED  {claim}, and the certificate proves it ({report.verdict.value})."]
         if report.verdict is Verdict.INCONSISTENT:
             lines.append("Checked the query and the closed conflict with negative total weight.")
         else:
@@ -324,7 +326,7 @@ def _answer(report: ThresholdReport, sync: str) -> str:
     if report.smallest_consistent_k:
         limits = f"{report.smallest_consistent_k} <= k <= {report.k} ms"
         return f"AT_MOST  {winner} wins for {limits} on sync {sync}."
-    return f"AT_MOST  {winner} is certain to win if sync {sync} holds within {report.k} ms."
+    return f"AT_MOST  {winner} wins whenever sync {sync} holds within {report.k} ms."
 
 
 def threshold(report: ThresholdReport) -> str:
@@ -332,7 +334,8 @@ def threshold(report: ThresholdReport) -> str:
     lines = [_answer(report, report.sync)]
     if _wrapped(lines[0]).count("\n") > 1:
         lines = [_answer(report, "#S"), f"  #S = {report.sync}"]
-    evidence = f"At k = {report.certificate_k} ms   {certificate.verdict.value}"
+    claim = _claim(certificate.query, certificate.verdict)
+    evidence = f"At k = {report.certificate_k} ms   {claim} ({certificate.verdict.value})"
     if isinstance(certificate, ProvenCertificate):
         evidence += f", gap {_gap(certificate.gap)}"
     lines.append(evidence)
