@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import errno
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from finishproof.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
@@ -75,6 +80,38 @@ def test_version_is_available_without_a_race(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("command", "options"),
+    [
+        ("", ("audit", "verify", "threshold", "--version")),
+        ("audit", ("RACE", "--assume", "--proof", "--json")),
+        ("verify", ("RACE", "CERTIFICATE", "--assume", "--json")),
+        ("threshold", ("RACE", "--sync", "--json")),
+    ],
+)
+def test_help_fits_one_screen_and_its_examples_run_from_a_fresh_copy(
+    tmp_path: Path, command: str, options: tuple[str, ...]
+) -> None:
+    help_text = run(tmp_path, *command.split(), "--help")
+    assert len(help_text.splitlines()) <= 24
+    assert all(option in help_text for option in (*options, "--help"))
+    examples = help_text.split("Examples", 1)[1]
+    commands = re.findall(r"^  finishproof (.+)$", examples, re.M)
+    assert sum(line.startswith(command) for line in commands) == 2
+    shutil.copytree(EXAMPLES, tmp_path / "examples")
+    for line in commands:
+        run(tmp_path, *line.split())
+
+
+def test_missing_command_sends_the_same_help_to_standard_error(tmp_path: Path) -> None:
+    assert run(tmp_path, code=2) == run(tmp_path, "--help")
+
+
+def test_unknown_command_lists_commands_and_points_to_help(tmp_path: Path) -> None:
+    error = run(tmp_path, "inspect", code=2)
+    assert all(word in error for word in ("audit", "verify", "threshold", "--help"))
+
+
+@pytest.mark.parametrize(
     ("name", "verdict", "gap", "possible", "lead"),
     [
         ("photo_finish", "UNDECIDED", [-1, 11], ["A", "TIE", "B"], 5),
@@ -105,6 +142,8 @@ def test_audit_reports_the_worked_gap_and_writes_a_verifiable_certificate(
     }
     text = run(tmp_path, "verify", race, proof)
     assert "VERIFIED" in text and verdict in text
+    first = text.splitlines()[0]
+    assert first.startswith("VERIFIED  ") and verdict in first and first.endswith(".")
     assert ("conflict" if gap is None else "chain") in text.lower()
 
 
@@ -114,6 +153,8 @@ def test_only_the_lower_bound_of_the_tampered_proof_was_changed(tmp_path: Path) 
     assert answer["reason"] == "R_CHAIN_WEIGHT" and answer["assume"] is None
     text = run(tmp_path, "verify", CALIBRATED, TAMPERED, code=4)
     assert "REJECTED" in text and "R_CHAIN_WEIGHT" in text
+    first = text.splitlines()[0]
+    assert first.startswith("REJECTED  ") and "R_CHAIN_WEIGHT" in first and first.endswith(".")
     for detail in (text, answer["detail"]):
         assert "-1" in detail and "-2" in detail
     restored = example(TAMPERED)
@@ -236,6 +277,17 @@ def test_threshold_proves_a_win_only_between_the_consistency_and_winning_limits(
     check_threshold_certificates(tmp_path, path, answer)
 
 
+def test_threshold_keeps_the_answer_on_one_line_for_long_names(tmp_path: Path) -> None:
+    race = example(PHOTO)
+    sync, winner = "s" * 64, "X" * 64
+    race["sync"][0]["id"] = sync
+    race["observations"][0]["event"] = race["query"][0] = winner
+    text = run(tmp_path, "threshold", "-", "--sync", sync, data=encoded(race))
+    first = text.splitlines()[0]
+    assert first.startswith("AT_MOST  ") and "2 ms" in first and first.endswith(".")
+    assert winner in text and sync in text
+
+
 @pytest.mark.parametrize(
     ("result", "winner", "minimum", "certificate_k", "gap", "code"),
     [
@@ -270,13 +322,40 @@ def test_threshold_without_a_cutoff_explains_the_result_and_supplies_its_evidenc
     assert result in text and "s1" in text and str(certificate_k) in text
 
 
+@pytest.mark.parametrize(
+    ("reading", "k", "code", "phrases"),
+    [
+        (10005, 2, "A_PROVEN", ("Red won", "every scenario")),
+        (9995, 2, "B_PROVEN", ("Blue won", "every scenario")),
+        (10005, 3, "A_OR_TIE", ("Red did not lose", "tie is possible")),
+        (9995, 3, "B_OR_TIE", ("Blue did not lose", "tie is possible")),
+        (9996, 4, "UNDECIDED", ("Blue ahead by 4 ms", "Red may have won")),
+        (10000, 4, "UNDECIDED", ("Red, Blue or a tie", "all three")),
+    ],
+)
+def test_audit_opens_with_the_verdict_in_words_using_the_event_names(
+    tmp_path: Path, reading: int, k: int, code: str, phrases: tuple[str, str]
+) -> None:
+    race = example(PHOTO)
+    race["query"] = ["Red", "Blue"]
+    for observation, event in zip(race["observations"], race["query"]):
+        observation["event"] = event
+    race["observations"][1]["reading"] = reading
+    race["sync"][0]["range"] = [-k, k]
+    lines = run(tmp_path, "audit", "-", data=encoded(race)).splitlines()
+    assert lines[0].startswith(code + "  ") and lines[0].endswith(".")
+    assert all(phrase in lines[0] for phrase in phrases)
+    assert code not in lines[1:]
+
+
 def test_text_scenarios_satisfy_every_measurement_and_show_opposite_winners(tmp_path: Path) -> None:
     text = run(tmp_path, "audit", PHOTO)
     lines = text.splitlines()
-    assert "recorded" in lines[0].lower() and "A" in lines[0] and "5 ms" in lines[0]
-    assert "gap" in lines[1].lower() and "[-1, 11]" in lines[1]
-    assert all(outcome in lines[2] for outcome in ("A wins", "B wins", "tie"))
-    assert lines[-1] == "UNDECIDED"
+    assert lines[0].startswith("UNDECIDED  ")
+    assert "A ahead by 5 ms" in lines[0] and "B may have won" in lines[0]
+    assert "recorded" in lines[1].lower() and "A" in lines[1] and "5 ms" in lines[1]
+    assert "gap" in lines[2].lower() and "[-1, 11]" in lines[2]
+    assert all(outcome in lines[3] for outcome in ("A wins", "B wins", "tie"))
     assert re.search(r"B wins\s*\|\s*A wins", text)
     rows = re.findall(r"^\s*([CT]\([^)]+\))\s+([+-]?\d+)\s*\|\s*([+-]?\d+)$", text, re.M)
     assert len(rows) == 4
@@ -287,6 +366,27 @@ def test_text_scenarios_satisfy_every_measurement_and_show_opposite_winners(tmp_
         assert -2 <= left <= 2 and -2 <= right <= 2 and -4 <= right - left <= 4
         assert abs(a - left - 10000) <= 1 and abs(b - right - 10005) <= 1
         assert b - a == gap
+
+
+def test_reading_errors_add_up_for_each_queried_observation_in_both_columns(tmp_path: Path) -> None:
+    race = example(EXAMPLES / "one_clock.json")
+    race["clocks"][0]["correction"] = [7, 7]
+    first, second = race["observations"]
+    second["reading"] = 10001
+    race["observations"].extend([
+        {**first, "id": "extra", "reading": 10001},
+        {**first, "id": "flash", "event": "F"},
+    ])
+    text = run(tmp_path, "audit", "-", data=encoded(race))
+    assert "A, B or a tie" in text.splitlines()[0] and "recorded" not in text.lower()
+    assert "Reading errors (ms)" in text and "flash" not in text
+    # T(A) - C(track) is in [10000, 10001] and T(B) - C(track) in [10000, 10002].
+    expected = {"o1": (10000, 1, 0), "o2": (10001, -1, 1), "extra": (10001, 0, -1)}
+    for name, (reading, low, high) in expected.items():
+        rows = [line for line in text.splitlines() if name in line]
+        assert len(rows) == 1 and str(reading) in rows[0]
+        assert re.search(rf"\s{low}\s*\|\s*{high}$", rows[0])
+    assert len({line.index("|") for line in text.splitlines() if "|" in line}) == 1
 
 
 def test_text_proves_the_assumed_lower_bound_with_numbered_steps_and_sum(tmp_path: Path) -> None:
@@ -300,22 +400,22 @@ def test_text_proves_the_assumed_lower_bound_with_numbered_steps_and_sum(tmp_pat
         ("3", "observation", "o1", "upper", "10001"),
     ]
     assert re.search(r"Sum.*<= -1\b", text)
-    assert text.splitlines()[-1] == "A_PROVEN"
+    assert text.splitlines()[1].startswith("A_PROVEN  A won")
     verified = run(tmp_path, "verify", "-", "proof", "--assume", "s1=2", data=PHOTO.read_bytes())
     first = verified.splitlines()[0]
     assert "assum" in first.lower() and "s1" in first and "2 ms" in first
-    assert "VERIFIED" in verified
+    assert verified.splitlines()[1].startswith("VERIFIED  ")
 
 
 def test_a_tie_needs_both_chains_and_a_reversed_win_uses_the_upper_chain(tmp_path: Path) -> None:
     tie = run(tmp_path, "audit", EXAMPLES / "exact_tie.json")
     assert len(re.findall(r"Sum.*<= 0\b", tie)) == 2
-    assert tie.splitlines()[-1] == "TIE_PROVEN"
+    assert tie.splitlines()[0].startswith("TIE_PROVEN  A and B tied")
     race = example(CALIBRATED)
     race["query"] = ["B", "A"]
     reverse = run(tmp_path, "audit", "-", data=encoded(race))
     assert re.search(r"Sum.*T\(A\) - T\(B\) <= -1\b", reverse)
-    assert reverse.splitlines()[-1] == "B_PROVEN"
+    assert reverse.splitlines()[0].startswith("B_PROVEN  A won")
 
 
 def test_contradiction_names_the_three_measurements_and_the_impossible_sum(tmp_path: Path) -> None:
@@ -323,7 +423,26 @@ def test_contradiction_names_the_three_measurements_and_the_impossible_sum(tmp_p
     for name in ("clock left", "clock right", "sync s1"):
         assert name in text
     assert "at least 10" in text and "0 <= -6" in text
-    assert text.splitlines()[-1] == "INCONSISTENT"
+    assert text.splitlines()[0].startswith("INCONSISTENT  No scenario")
+    steps = [line for line in text.splitlines() if re.match(r"\s*\d+\.", line)]
+    assert len(steps) == 3
+    assert len({line.index("C(") for line in steps}) == 1
+    assert len({line.index("(weight") for line in steps}) == 1
+    total = next(line for line in text.splitlines() if "Sum" in line)
+    assert total.index("0 <=") == steps[0].index("C(")
+
+
+def test_long_conflicting_measurements_keep_their_names_and_aligned_limits(tmp_path: Path) -> None:
+    race = example(EXAMPLES / "one_clock.json")
+    first = race["observations"][0]
+    race["observations"].append({**first, "id": "x" * 64, "reading": -(10**12)})
+    first["id"] = "y" * 64
+    text = run(tmp_path, "audit", "-", data=encoded(race), code=3)
+    assert "x" * 64 in text and "y" * 64 in text
+    steps = [line for line in text.splitlines() if re.match(r"\s*\d+\.", line)]
+    assert len(steps) == 2 and steps[0].index("T(A)") == steps[1].index("T(A)")
+    assert "at most -999999999999" in text and "0 <= -1000000009998" in text
+    assert sorted(re.findall(r"\(weight (-?\d+)\)", text)) == ["-9999", "-999999999999"]
 
 
 @pytest.mark.parametrize("length", [4, 64])
@@ -340,6 +459,8 @@ def test_event_names_and_large_numbers_fit_in_eighty_columns(tmp_path: Path, len
         first = text.splitlines()[0]
         assert "assum" in first.lower() and f"{k} ms" in first
         assert race["sync"][0]["id"] in text
+        code = {2: "A_PROVEN", 3: "A_OR_TIE", 4: "UNDECIDED", K: "UNDECIDED"}[k]
+        assert text.splitlines()[1].startswith(code + "  ") and text.splitlines()[1].endswith(".")
         if k == 2:
             steps = [line for line in text.splitlines() if re.match(r"\s*\d+\.", line)]
             assert len(steps) == 3
@@ -350,6 +471,8 @@ def test_event_names_and_large_numbers_fit_in_eighty_columns(tmp_path: Path, len
             assert "XXXX wins" in text
             if k == 4:
                 assert "YYYY wins" in text
+        else:
+            assert f"A = {'X' * length}" in text and f"B = {'Y' * length}" in text
         if k == 3:
             assert re.search(r"tie\s*\|\s*\w+ wins", text, re.I)
 
@@ -415,9 +538,21 @@ def test_verify_checks_the_query_before_opening_the_certificate(tmp_path: Path) 
 
 def test_invalid_certificate_is_an_input_error_and_filename_errors_are_escaped(tmp_path: Path) -> None:
     assert "E_FIELD" in run(tmp_path, "verify", PHOTO, "-", data=b"{}", code=2)
-    error = run(tmp_path, "audit", "\u2603\n" + "x" * 100, code=2)
+    error = run(tmp_path, "audit", "x" * 100 + "\u2603\nrace.json", code=2)
     assert "E_IO" in error and "\\u2603\\x0a" in error and "..." in error
+    assert "race.json:" in error
     assert len(error.splitlines()) == 1
+
+
+@pytest.mark.parametrize("args", [("audit", "-"), ("verify", PHOTO, "-")])
+def test_a_file_error_identifies_standard_input(tmp_path: Path, args: tuple[str | Path, ...]) -> None:
+    error = run(tmp_path, *args, data=b"", code=2)
+    assert error.startswith("error[E_EMPTY] standard input:")
+
+
+def test_the_proof_destination_error_explains_standard_input(tmp_path: Path) -> None:
+    error = run(tmp_path, "audit", PHOTO, "--proof", "-", code=2)
+    assert "--proof" in error and "standard input" in error
 
 
 @pytest.mark.parametrize("target", ["missing/proof.json", "directory"])
@@ -488,6 +623,67 @@ with patch('finishproof.cli.audit', side_effect=RuntimeError('unexpected\\nsecon
 """
     error = run(tmp_path, "audit", PHOTO, "--json", code=1, command=[sys.executable, "-c", script])
     assert len(error.splitlines()) == 1 and "internal" in error.lower()
+    assert "RuntimeError" in error and "unexpected" not in error
+
+
+def test_a_failed_self_check_reports_its_explanation_without_a_verdict(tmp_path: Path) -> None:
+    script = """
+from unittest.mock import patch
+from finishproof.application.audit import InternalError
+from finishproof.cli import main
+failure = InternalError("the certificate of the audit was rejected: R_CHAIN_WEIGHT")
+with patch("finishproof.cli.audit", side_effect=failure):
+    raise SystemExit(main())
+"""
+    error = run(tmp_path, "audit", PHOTO, code=1, command=[sys.executable, "-c", script])
+    assert error.startswith("finishproof: internal error: ") and "R_CHAIN_WEIGHT" in error
+
+
+@pytest.mark.parametrize("failure", ["write", "flush"])
+def test_a_full_output_stream_is_an_io_error(
+    failure: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class FullStream(io.StringIO):
+        def write(self, text: str) -> int:
+            if failure == "write":
+                raise OSError(errno.ENOSPC, "disk full")
+            return super().write(text)
+
+        def flush(self) -> None:
+            raise OSError(errno.ENOSPC, "disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", FullStream())
+        code = main(["audit", str(PHOTO)])
+    assert code == 2
+    error = capsys.readouterr().err
+    assert error.startswith("error[E_IO] standard output:") and "cannot be written" in error
+
+
+@pytest.mark.skipif(not Path("/dev/full").is_char_device(), reason="requires the full device")
+def test_redirecting_to_dev_full_reports_one_error_even_after_shutdown(tmp_path: Path) -> None:
+    with open("/dev/full", "wb") as stream:
+        completed = subprocess.run(
+            [*COMMAND, "audit", PHOTO], cwd=tmp_path, env=ENV, stdout=stream,
+            stderr=subprocess.PIPE, timeout=10,
+        )
+    assert completed.returncode == 2
+    assert completed.stderr.startswith(b"error[E_IO] standard output:")
+    assert len(completed.stderr.splitlines()) == 1
+
+
+@pytest.mark.parametrize("option", ["--help", "--version"])
+def test_short_writes_are_output_errors_even_without_a_race(
+    option: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class ShortStream(io.StringIO):
+        def write(self, text: str) -> int:
+            return super().write(text[:1])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", ShortStream())
+        code = main([option])
+    assert code == 2 and "error[E_IO] standard output:" in capsys.readouterr().err
 
 
 def test_a_closed_output_pipe_stops_without_a_traceback(tmp_path: Path) -> None:
