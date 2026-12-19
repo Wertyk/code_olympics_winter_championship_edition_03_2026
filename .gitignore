@@ -14,3 +14,6 @@ __pycache__/
 # mutmut (version 3 writes mutants/, version 2 writes .mutmut-cache)
 mutants/
 .mutmut-cache
+build/
+*.egg-info/
+proof.json
