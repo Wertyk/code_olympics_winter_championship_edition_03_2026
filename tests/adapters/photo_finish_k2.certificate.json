@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "query": [
+    "A",
+    "B"
+  ],
+  "verdict": "A_PROVEN",
+  "gap": [
+    1,
+    9
+  ],
+  "chains": {
+    "lower": [
+      {
+        "kind": "observation",
+        "id": "o2",
+        "side": "lower"
+      },
+      {
+        "kind": "sync",
+        "id": "s1",
+        "side": "lower"
+      },
+      {
+        "kind": "observation",
+        "id": "o1",
+        "side": "upper"
+      }
+    ],
+    "upper": [
+      {
+        "kind": "observation",
+        "id": "o1",
+        "side": "lower"
+      },
+      {
+        "kind": "sync",
+        "id": "s1",
+        "side": "upper"
+      },
+      {
+        "kind": "observation",
+        "id": "o2",
+        "side": "upper"
+      }
+    ]
+  },
+  "scenarios": {
+    "lower": {
+      "corrections": {
+        "left": 2,
+        "right": 0
+      },
+      "times": {
+        "A": 10003,
+        "B": 10004
+      }
+    },
+    "upper": {
+      "corrections": {
+        "left": -2,
+        "right": 0
+      },
+      "times": {
+        "A": 9997,
+        "B": 10006
+      }
+    },
+    "tie": null
+  }
+}

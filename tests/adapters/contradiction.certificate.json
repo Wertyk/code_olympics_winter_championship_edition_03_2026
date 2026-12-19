@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "query": [
+    "A",
+    "B"
+  ],
+  "verdict": "INCONSISTENT",
+  "conflict": [
+    {
+      "kind": "clock",
+      "id": "right",
+      "side": "upper"
+    },
+    {
+      "kind": "sync",
+      "id": "s1",
+      "side": "lower"
+    },
+    {
+      "kind": "clock",
+      "id": "left",
+      "side": "lower"
+    }
+  ]
+}
