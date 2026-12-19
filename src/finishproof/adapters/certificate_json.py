@@ -1,16 +1,28 @@
 """Certificates as JSON text in the shape of SPEC.md section 5.
 
-Reading has two steps: decoding the text into JSON values, and building the certificate from them. Only the
-second checks the shape of section 5, so that a stricter decoder can take the place of the first.
+The reader checks stages 1 to 3 of section 3.3. Checking a claim against the race belongs to the verifier.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
-from enum import Enum
-from typing import TypeVar
+from collections.abc import Sequence
+from typing import BinaryIO
 
+from finishproof.adapters.input_error import JsonPath
+from finishproof.adapters.json_values import (
+    VERSION,
+    check_version,
+    fields,
+    identifier,
+    integer,
+    json_list,
+    json_object,
+    member,
+    word,
+)
+from finishproof.adapters.race_json import read_race
+from finishproof.adapters.strict_json import FileName, JsonValue, parse_json, read_input
 from finishproof.domain.certificate import (
     Certificate,
     Chains,
@@ -20,16 +32,17 @@ from finishproof.domain.certificate import (
 )
 from finishproof.domain.model import (
     Interval,
-    Location,
     MeasurementKind,
     Query,
+    Race,
     Scenario,
     Side,
     Step,
     Verdict,
 )
 
-VERSION = 1
+CERTIFICATE_FILE_LIMIT = 262_144
+LARGEST_CERTIFICATE_NUMBER = 10_000_000_000_000
 
 # The fields of each object in the order of section 5, which is also the order in which they are written.
 _PROVEN_FIELDS = ("version", "query", "verdict", "gap", "chains", "scenarios")
@@ -38,22 +51,6 @@ _CHAINS_FIELDS = ("lower", "upper")
 _SCENARIOS_FIELDS = ("lower", "upper", "tie")
 _SCENARIO_FIELDS = ("corrections", "times")
 _STEP_FIELDS = ("kind", "id", "side")
-
-_Word = TypeVar("_Word", bound=Enum)
-
-
-class CertificateShapeError(ValueError):
-    """The JSON values do not have the shape of a certificate. `location` is the path to the first value that
-    breaks it, such as ("chains", "lower", 0, "side").
-
-    The explanation never quotes the input, so whoever prints it decides how input text is escaped.
-    """
-
-    def __init__(self, location: Location, explanation: str) -> None:
-        super().__init__(explanation)
-        self.location = location
-        self.explanation = explanation
-
 
 # Writing
 
@@ -98,32 +95,44 @@ def _written_scenario(scenario: Scenario) -> dict[str, dict[str, int]]:
 # Reading
 
 
+def read_verification_inputs(
+    race_name: FileName, certificate_name: FileName, stdin: BinaryIO | None = None
+) -> tuple[Race, Certificate]:
+    """Finish all four stages for the race before opening the certificate."""
+    race = read_race(race_name, stdin)
+    return race, read_certificate(certificate_name, stdin)
+
+
+def read_certificate(name: FileName, stdin: BinaryIO | None = None) -> Certificate:
+    """The certificate in the file, or in standard input when the name is "-"."""
+    return certificate_from_bytes(read_input(name, CERTIFICATE_FILE_LIMIT, stdin), name)
+
+
+def certificate_from_bytes(data: bytes, name: FileName) -> Certificate:
+    """The certificate in the content of the file `name`, or InputError for the first fault."""
+    return certificate_from_document(parse_json(data, name, CERTIFICATE_FILE_LIMIT))
+
+
 def certificate_from_json(text: str) -> Certificate:
-    """The certificate in the text; ValueError if the text is not JSON or not shaped as a certificate."""
-    return certificate_from_document(_decode(text))
+    """Read in-memory text with the same byte limit and encoding checks as a file."""
+    # A raw surrogate becomes invalid UTF-8, so the common reader reports it after checking the size.
+    data = text[: CERTIFICATE_FILE_LIMIT + 1].encode("utf-8", errors="surrogatepass")
+    return certificate_from_bytes(data, "<string>")
 
 
-def _decode(text: str) -> object:
-    try:
-        return json.loads(text)
-    except RecursionError:
-        # The decoder of the standard library descends once for every level of nesting.
-        raise ValueError("the JSON is nested too deeply to be decoded") from None
-
-
-def certificate_from_document(document: object) -> Certificate:
-    """The certificate that decoded JSON values describe; CertificateShapeError if they have another shape.
+def certificate_from_document(document: JsonValue) -> Certificate:
+    """The certificate that decoded JSON values describe, or InputError for the first fault of stage 3.
 
     The version is looked at first, so that a certificate of a future version is reported as such. The
     verdict comes next, because it decides which fields the certificate has.
     """
-    top = _object(document, ())
-    _version(_member(top, "version", ()), ("version",))
-    verdict = _word(_member(top, "verdict", ()), ("verdict",), Verdict)
+    top = json_object(document, ())
+    check_version(top, LARGEST_CERTIFICATE_NUMBER)
+    verdict = word(member(top, "verdict", ()), ("verdict",), Verdict)
     if verdict is Verdict.INCONSISTENT:
-        _fields(top, (), _CONFLICT_FIELDS)
+        fields(top, (), _CONFLICT_FIELDS)
         return ConflictCertificate(_query(top["query"]), _steps(top["conflict"], ("conflict",)))
-    _fields(top, (), _PROVEN_FIELDS)
+    fields(top, (), _PROVEN_FIELDS)
     return ProvenCertificate(
         query=_query(top["query"]),
         verdict=verdict,
@@ -133,44 +142,43 @@ def certificate_from_document(document: object) -> Certificate:
     )
 
 
-def _version(value: object, location: Location) -> None:
-    if _integer(value, location) != VERSION:
-        raise CertificateShapeError(location, "unsupported version")
+def _number(value: JsonValue, location: JsonPath) -> int:
+    return integer(value, location, LARGEST_CERTIFICATE_NUMBER)
 
 
-def _query(value: object) -> Query:
-    first, second = _list(value, ("query",), length=2)
-    return Query(_string(first, ("query", 0)), _string(second, ("query", 1)))
+def _query(value: JsonValue) -> Query:
+    first, second = json_list(value, ("query",), length=2)
+    return Query(identifier(first, ("query", 0)), identifier(second, ("query", 1)))
 
 
-def _gap(value: object) -> Interval:
-    lower, upper = _list(value, ("gap",), length=2)
-    return Interval(_integer(lower, ("gap", 0)), _integer(upper, ("gap", 1)))
+def _gap(value: JsonValue) -> Interval:
+    lower, upper = json_list(value, ("gap",), length=2)
+    return Interval(_number(lower, ("gap", 0)), _number(upper, ("gap", 1)))
 
 
-def _chains(value: object) -> Chains:
-    chains = _fields(value, ("chains",), _CHAINS_FIELDS)
+def _chains(value: JsonValue) -> Chains:
+    chains = fields(value, ("chains",), _CHAINS_FIELDS)
     return Chains(
         lower=_steps(chains["lower"], ("chains", "lower")),
         upper=_steps(chains["upper"], ("chains", "upper")),
     )
 
 
-def _steps(value: object, location: Location) -> tuple[Step, ...]:
-    return tuple(_step(one, (*location, index)) for index, one in enumerate(_list(value, location)))
+def _steps(value: JsonValue, location: JsonPath) -> tuple[Step, ...]:
+    return tuple(_step(one, (*location, index)) for index, one in enumerate(json_list(value, location)))
 
 
-def _step(value: object, location: Location) -> Step:
-    step = _fields(value, location, _STEP_FIELDS)
+def _step(value: JsonValue, location: JsonPath) -> Step:
+    step = fields(value, location, _STEP_FIELDS)
     return Step(
-        kind=_word(step["kind"], (*location, "kind"), MeasurementKind),
-        id=_string(step["id"], (*location, "id")),
-        side=_word(step["side"], (*location, "side"), Side),
+        kind=word(step["kind"], (*location, "kind"), MeasurementKind),
+        id=identifier(step["id"], (*location, "id")),
+        side=word(step["side"], (*location, "side"), Side),
     )
 
 
-def _scenarios(value: object) -> Scenarios:
-    scenarios = _fields(value, ("scenarios",), _SCENARIOS_FIELDS)
+def _scenarios(value: JsonValue) -> Scenarios:
+    scenarios = fields(value, ("scenarios",), _SCENARIOS_FIELDS)
     tie = scenarios["tie"]
     return Scenarios(
         lower=_scenario(scenarios["lower"], ("scenarios", "lower")),
@@ -179,71 +187,19 @@ def _scenarios(value: object) -> Scenarios:
     )
 
 
-def _scenario(value: object, location: Location) -> Scenario:
-    # The names in corrections and times are identifiers, not fields: which ones belong there depends on the
-    # race, so the verifier judges them.
-    scenario = _fields(value, location, _SCENARIO_FIELDS)
+def _scenario(value: JsonValue, location: JsonPath) -> Scenario:
+    scenario = fields(value, location, _SCENARIO_FIELDS)
     return Scenario(
         _values(scenario["corrections"], (*location, "corrections")),
         _values(scenario["times"], (*location, "times")),
     )
 
 
-def _values(value: object, location: Location) -> dict[str, int]:
-    named = _object(value, location)
-    return {name: _integer(number, (*location, name)) for name, number in named.items()}
-
-
-# JSON types
-
-
-def _object(value: object, location: Location) -> Mapping[str, object]:
-    if not isinstance(value, dict):
-        raise CertificateShapeError(location, "expected an object")
-    return value
-
-
-def _member(value: Mapping[str, object], name: str, location: Location) -> object:
-    if name not in value:
-        raise CertificateShapeError((*location, name), "required field is missing")
-    return value[name]
-
-
-def _fields(value: object, location: Location, fields: tuple[str, ...]) -> Mapping[str, object]:
-    """The object, which must have exactly these fields. A missing one is reported before an unknown one."""
-    found = _object(value, location)
-    for name in fields:
-        _member(found, name, location)
-    for name in found:
-        if name not in fields:
-            raise CertificateShapeError((*location, name), "unknown field")
-    return found
-
-
-def _list(value: object, location: Location, length: int | None = None) -> list[object]:
-    if not isinstance(value, list):
-        raise CertificateShapeError(location, "expected a list")
-    if length is not None and len(value) != length:
-        raise CertificateShapeError(location, f"expected a list of {length} values")
-    return value
-
-
-def _string(value: object, location: Location) -> str:
-    if not isinstance(value, str):
-        raise CertificateShapeError(location, "expected a string")
-    return value
-
-
-def _integer(value: object, location: Location) -> int:
-    # true and false arrive as bool, which Python counts as int; a fraction or an exponent arrives as float.
-    if type(value) is not int:
-        raise CertificateShapeError(location, "expected an integer")
-    return value
-
-
-def _word(value: object, location: Location, words: type[_Word]) -> _Word:
-    text = _string(value, location)
-    for word in words:
-        if word.value == text:
-            return word
-    raise CertificateShapeError(location, "not one of the allowed words")
+def _values(value: JsonValue, location: JsonPath) -> dict[str, int]:
+    # Whether a well-formed identifier belongs in the scenario depends on the race.
+    values: dict[str, int] = {}
+    for name, number in json_object(value, location).items():
+        path = (*location, name)
+        key = identifier(name, path)
+        values[key] = _number(number, path)
+    return values

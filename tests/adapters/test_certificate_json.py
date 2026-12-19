@@ -6,6 +6,7 @@ of section 6.1 for k = 2, and the conflict of section 6.5.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -18,11 +19,14 @@ import pytest
 from hypothesis import given, settings
 
 from finishproof.adapters.certificate_json import (
-    CertificateShapeError,
+    certificate_from_bytes,
     certificate_from_document,
     certificate_from_json,
     certificate_to_json,
+    read_certificate,
+    read_verification_inputs,
 )
+from finishproof.adapters.input_error import ErrorCode, InputError, JsonPath, Position
 from finishproof.application.audit import audit
 from finishproof.domain.certificate import Chains, ConflictCertificate, ProvenCertificate, Scenarios
 from finishproof.domain.model import Interval, MeasurementKind, Query, Scenario, Side, Step, Verdict
@@ -30,6 +34,7 @@ from finishproof.domain.model import Interval, MeasurementKind, Query, Scenario,
 from ..domain.races import photo_finish
 from ..evidence import assert_evidence
 from ..strategies import RaceFile, race_files, race_from_file
+from .test_race_json import section_3
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -103,7 +108,15 @@ def test_text_outside_ascii_is_written_as_an_escape() -> None:
     text = certificate_to_json(forged)
     assert text.isascii()
     assert '"\\u00c5"' in text
-    assert certificate_from_json(text) == forged
+    assert json.loads(text) == {
+        "version": 1,
+        "query": ["\u00c5", "B"],
+        "verdict": "INCONSISTENT",
+        "conflict": [{"kind": "clock", "id": "cl\u00f6ck", "side": "upper"}],
+    }
+    with pytest.raises(InputError) as caught:
+        certificate_from_json(text)
+    assert (caught.value.code, caught.value.location) == (ErrorCode.ID, ("query", 0))
 
 
 def test_a_tie_scenario_is_written_as_an_object_and_a_missing_one_as_null() -> None:
@@ -251,6 +264,157 @@ def inner(document: Any, path: list[str | int]) -> Any:
 PROVEN = "photo_finish_k2.certificate.json"
 CONFLICT = "contradiction.certificate.json"
 STEP = {"kind": "sync", "id": "s1", "side": "upper"}
+LARGEST = 10_000_000_000_000
+
+
+def refusal(text: str) -> tuple[str, object]:
+    with pytest.raises(InputError) as caught:
+        certificate_from_json(text)
+    assert all(" " <= char <= "~" for char in str(caught.value))
+    return caught.value.code.value, caught.value.location
+
+
+def test_a_second_verdict_before_the_real_one_is_a_duplicate_key() -> None:
+    text = expected_text(PROVEN).replace('"verdict":', '"verdict": "B_PROVEN", "verdict":')
+    assert refusal(text) == ("E_DUPLICATE_KEY", ("verdict",))
+
+
+def test_a_certificate_of_262144_bytes_is_read_and_one_of_262145_is_too_large() -> None:
+    text = expected_text(PROVEN).ljust(262_144)
+    assert certificate_from_json(text) == PHOTO_FINISH_K2
+    assert refusal(text + " ")[0] == "E_TOO_LARGE"
+
+
+def test_certificate_files_and_standard_input_obey_the_byte_limit(tmp_path: Path) -> None:
+    path = tmp_path / PROVEN
+    data = (HERE / PROVEN).read_bytes().ljust(262_144)
+    path.write_bytes(data)
+    assert read_certificate(str(path)) == PHOTO_FINISH_K2
+    assert read_certificate("-", stdin=io.BytesIO(data)) == PHOTO_FINISH_K2
+    path.write_bytes(data + b" ")
+    with pytest.raises(InputError) as caught:
+        read_certificate(path)
+    assert (caught.value.code, caught.value.location) == (ErrorCode.TOO_LARGE, str(path))
+    stream = io.BytesIO(data + b" " * 1000)
+    with pytest.raises(InputError) as caught:
+        read_certificate("-", stdin=stream)
+    assert (caught.value.code, caught.value.location) == (ErrorCode.TOO_LARGE, "-")
+    assert stream.tell() == 262_145
+
+
+@pytest.mark.parametrize("prefix", [b"\xef\xbb\xbf", b"\xed\xa0\x80", b"\xff"])
+def test_bad_certificate_encoding_is_refused_at_the_file_name(prefix: bytes) -> None:
+    with pytest.raises(InputError) as caught:
+        certificate_from_bytes(prefix + (HERE / CONFLICT).read_bytes(), CONFLICT)
+    assert (caught.value.code, caught.value.location) == (ErrorCode.ENCODING, CONFLICT)
+
+
+def test_a_raw_surrogate_in_certificate_text_is_an_encoding_error() -> None:
+    assert refusal(expected_text(PROVEN).replace("o2", "\ud800"))[0] == "E_ENCODING"
+
+
+def test_verification_checks_the_last_race_rule_before_reading_the_certificate(tmp_path: Path) -> None:
+    document = section_3()
+    document["query"] = ["A", "A"]
+    path = tmp_path / "race.json"
+    path.write_text(json.dumps(document), encoding="ascii")
+    stream = io.BytesIO(b"bad certificate")
+    with pytest.raises(InputError) as caught:
+        read_verification_inputs(path, "-", stdin=stream)
+    assert (caught.value.code, caught.value.location) == (ErrorCode.QUERY, ("query", 1))
+    assert stream.tell() == 0
+    with pytest.raises(InputError) as caught:
+        read_verification_inputs(path, tmp_path / "missing.json")
+    assert (caught.value.code, caught.value.location) == (ErrorCode.QUERY, ("query", 1))
+
+
+def test_verification_reads_both_inputs_when_the_race_is_valid() -> None:
+    document = section_3()
+    document["sync"][0]["range"] = [-2, 2]
+    stream = io.BytesIO(json.dumps(document).encode("ascii"))
+    inputs = read_verification_inputs("-", HERE / PROVEN, stdin=stream)
+    assert inputs == (photo_finish(-2, 2), PHOTO_FINISH_K2)
+
+
+def test_a_time_of_10000000000001_is_out_of_range_at_the_event() -> None:
+    text = expected_text(PROVEN).replace("10003", "10000000000001")
+    assert refusal(text) == ("E_RANGE", ("scenarios", "lower", "times", "A"))
+
+
+def test_an_exclamation_mark_is_a_malformed_step_identifier() -> None:
+    text = expected_text(PROVEN).replace('"o2"', '"!"', 1)
+    assert refusal(text) == ("E_ID", ("chains", "lower", 0, "id"))
+
+
+@pytest.mark.parametrize(
+    ("name", "change", "location"),
+    [
+        (PROVEN, setting("!", "query", 1), ("query", 1)),
+        (PROVEN, setting("a" * 65, "chains", "upper", 1, "id"), ("chains", "upper", 1, "id")),
+        (CONFLICT, setting("-x", "conflict", 2, "id"), ("conflict", 2, "id")),
+        (PROVEN, setting(0, "scenarios", "lower", "times", "!"), ("scenarios", "lower", "times", "!")),
+        (
+            PROVEN,
+            setting(0, "scenarios", "upper", "corrections", "\ud800\x1b"),
+            ("scenarios", "upper", "corrections", "\ud800\x1b"),
+        ),
+    ],
+    ids=["event", "chain", "conflict", "scenario event", "scenario clock"],
+)
+def test_every_certificate_identifier_is_checked_even_in_scenario_keys(
+    name: str, change: Change, location: JsonPath
+) -> None:
+    assert refusal(json.dumps(change(document_of(name)))) == ("E_ID", location)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("gap", 0),
+        ("gap", 1),
+        ("scenarios", "upper", "times", "B"),
+        ("scenarios", "lower", "corrections", "left"),
+    ],
+    ids=["lower gap", "upper gap", "time", "correction"],
+)
+@pytest.mark.parametrize("sign", [1, -1], ids=["positive", "negative"])
+def test_the_largest_certificate_number_passes_and_one_more_is_out_of_range(
+    path: JsonPath, sign: int
+) -> None:
+    at_limit = setting(sign * LARGEST, *path)(document_of(PROVEN))
+    read = certificate_from_json(json.dumps(at_limit))
+    assert json.loads(certificate_to_json(read)) == at_limit
+    over = setting(sign * (LARGEST + 1), *path)(document_of(PROVEN))
+    assert refusal(json.dumps(over)) == ("E_RANGE", path)
+
+
+@pytest.mark.parametrize(
+    ("written", "code"),
+    [
+        ("1.0", "E_NUMBER"),
+        ("1e3", "E_NUMBER"),
+        ("-1E400", "E_NUMBER"),
+        ("true", "E_TYPE"),
+        ('"1"', "E_TYPE"),
+        ("null", "E_TYPE"),
+        pytest.param("9" * 250_000, "E_RANGE", id="250000 digits"),
+    ],
+)
+def test_a_bad_time_is_refused_at_the_event(written: str, code: str) -> None:
+    text = expected_text(PROVEN).replace("10003", written)
+    assert refusal(text) == (code, ("scenarios", "lower", "times", "A"))
+
+
+def test_a_duplicate_key_in_an_unknown_object_precedes_an_unsupported_version() -> None:
+    text = r'{"version":2,"extra":[{"k":true,"\u006b":null}]}'
+    assert refusal(text) == ("E_DUPLICATE_KEY", ("extra", 0, "k"))
+    assert refusal(text + "\nx") == ("E_JSON", Position(2, 1))
+
+
+def test_only_the_tie_scenario_can_be_null_and_its_values_are_checked_when_present() -> None:
+    document = document_of(PROVEN)
+    document["scenarios"]["tie"] = {"corrections": {}, "times": {"A": False}}
+    assert refusal(json.dumps(document)) == ("E_TYPE", ("scenarios", "tie", "times", "A"))
 
 
 @pytest.mark.parametrize(
@@ -357,7 +521,7 @@ STEP = {"kind": "sync", "id": "s1", "side": "upper"}
 def test_a_certificate_of_the_wrong_shape_is_refused_where_it_goes_wrong(
     name: str, change: Change, location: tuple[str | int, ...]
 ) -> None:
-    with pytest.raises(CertificateShapeError) as caught:
+    with pytest.raises(InputError) as caught:
         certificate_from_document(change(document_of(name)))
     assert caught.value.location == location
     assert isinstance(caught.value, ValueError)
@@ -367,32 +531,37 @@ def test_a_missing_field_is_reported_before_an_unknown_one_and_in_the_order_of_s
     document = document_of(PROVEN)
     del document["scenarios"], document["gap"]
     document["extra"] = 1
-    with pytest.raises(CertificateShapeError) as caught:
+    with pytest.raises(InputError) as caught:
         certificate_from_document(document)
-    assert caught.value.location == ("gap",)
+    assert (caught.value.code, caught.value.location) == (ErrorCode.FIELD, ("gap",))
 
 
 def test_the_version_is_looked_at_before_anything_else() -> None:
     document = {"version": 2, "verdict": "A_WON", "extra": 1}
-    with pytest.raises(CertificateShapeError) as caught:
+    with pytest.raises(InputError) as caught:
         certificate_from_document(document)
-    assert caught.value.location == ("version",)
+    assert (caught.value.code, caught.value.location) == (ErrorCode.VERSION, ("version",))
+    assert refusal(json.dumps(document)) == ("E_VERSION", ("version",))
 
 
 @pytest.mark.parametrize("text", ["", "{", "[1, 2", '{"version": 1} x', "nothing"])
 def test_text_that_is_not_json_is_refused_with_a_value_error(text: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(InputError) as caught:
         certificate_from_json(text)
+    assert isinstance(caught.value, ValueError)
+    assert caught.value.code is (ErrorCode.JSON if text else ErrorCode.EMPTY)
 
 
 @pytest.mark.parametrize("opening", ["[", '{"a": '], ids=["lists", "objects"])
 def test_json_nested_deeper_than_the_decoder_can_follow_is_refused_with_a_value_error(opening: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(InputError) as caught:
         certificate_from_json(opening * 100_000)
+    assert isinstance(caught.value, ValueError)
+    assert caught.value.code is (ErrorCode.DEPTH if opening == "[" else ErrorCode.TOO_LARGE)
 
 
 def test_reading_the_json_goes_through_the_same_checks_of_the_shape() -> None:
     text = expected_text(CONFLICT).replace('"conflict"', '"chains"')
-    with pytest.raises(CertificateShapeError) as caught:
+    with pytest.raises(InputError) as caught:
         certificate_from_json(text)
-    assert caught.value.location == ("conflict",)
+    assert (caught.value.code, caught.value.location) == (ErrorCode.FIELD, ("conflict",))
