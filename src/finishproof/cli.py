@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import sys
 from collections.abc import Sequence
@@ -192,7 +193,14 @@ def _write(stream: TextIO | None, text: str) -> bool:
         if stream is sys.__stdout__ or stream is sys.__stderr__:
             with suppress(OSError, ValueError), open(os.devnull, "wb") as sink:
                 os.dup2(sink.fileno(), stream.fileno())
-        return isinstance(error, BrokenPipeError)
+        return _reader_went_away(error)
+
+
+def _reader_went_away(error: Exception) -> bool:
+    if isinstance(error, BrokenPipeError):
+        return True
+    # Windows reports a pipe that lost its reader as an invalid argument.
+    return sys.platform == "win32" and isinstance(error, OSError) and error.errno == errno.EINVAL
 
 
 def main(argv: Sequence[str] | None = None) -> int:
