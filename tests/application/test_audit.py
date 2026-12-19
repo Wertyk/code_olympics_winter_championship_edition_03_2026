@@ -7,17 +7,19 @@ through -1, 0 and 1, so every bound at which the verdict changes is tested on bo
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
 from typing import Any
 
 import pytest
 from hypothesis import given, settings
 
 from finishproof.application.audit import AuditReport, audit
+from finishproof.domain.certificate import ConflictCertificate, ProvenCertificate
 from finishproof.domain.model import Interval, Race, Verdict
-from finishproof.domain.solver import Conflict, Solution
 from finishproof.domain.verdict import Outcome
 
 from ..domain.races import clock, observation, photo_finish, race
+from ..evidence import assert_evidence
 from ..strategies import RaceFile, race_files, race_from_file
 
 A, TIE, B = Outcome.A, Outcome.TIE, Outcome.B
@@ -53,8 +55,9 @@ def assert_report(report: AuditReport, verdict: Verdict, gap: tuple[int, int], *
     assert report.verdict is verdict
     assert report.gap == Interval(*gap)
     assert report.possible == outcomes
-    assert isinstance(report.evidence, Solution)
-    assert (report.evidence.lower, report.evidence.upper) == gap
+    assert isinstance(report.certificate, ProvenCertificate)
+    assert report.certificate.verdict is verdict
+    assert report.certificate.gap == Interval(*gap)
 
 
 # One verdict each
@@ -93,7 +96,8 @@ def test_the_contradiction_of_section_6_5_is_inconsistent_without_gap_or_outcome
     assert report.verdict is Verdict.INCONSISTENT
     assert report.gap is None
     assert report.possible == ()
-    assert isinstance(report.evidence, Conflict)
+    assert isinstance(report.certificate, ConflictCertificate)
+    assert report.certificate.verdict is Verdict.INCONSISTENT
 
 
 # Every example of section 6
@@ -123,6 +127,44 @@ def test_every_example_of_section_6_has_the_listed_gap_and_verdict(
 ) -> None:
     report = audit(race_)
     assert (report.verdict, report.gap) == (verdict, Interval(*gap))
+
+
+# The certificate
+
+
+@pytest.mark.parametrize(
+    "race_",
+    [
+        pytest.param(photo_finish(-4, 4), id="6.1 k=4"),
+        pytest.param(photo_finish(-2, 2), id="6.1 k=2"),
+        pytest.param(swapped(photo_finish(-3, 3)), id="6.1 swapped k=3"),
+        pytest.param(photo_finish(10, 12), id="6.5"),
+    ],
+)
+def test_the_report_carries_a_certificate_whose_evidence_holds_for_the_race(race_: Race) -> None:
+    assert_evidence(race_, audit(race_).certificate)
+
+
+def test_a_finished_report_cannot_be_changed_through_its_scenarios() -> None:
+    report = audit(photo_finish(-3, 3))
+    certificate = report.certificate
+    assert isinstance(certificate, ProvenCertificate)
+    assert certificate.scenarios.tie is not None
+    for scenario in (certificate.scenarios.lower, certificate.scenarios.upper, certificate.scenarios.tie):
+        times, corrections = dict(scenario.times), dict(scenario.corrections)
+        with pytest.raises(TypeError):
+            scenario.times["B"] = 0  # type: ignore[index]
+        with pytest.raises(TypeError):
+            scenario.corrections["left"] = 0  # type: ignore[index]
+        assert (dict(scenario.times), dict(scenario.corrections)) == (times, corrections)
+    assert report == audit(photo_finish(-3, 3))
+
+
+def test_a_finished_report_cannot_be_given_another_certificate() -> None:
+    report = audit(photo_finish(-2, 2))
+    with pytest.raises(FrozenInstanceError):
+        report.certificate = audit(photo_finish(-4, 4)).certificate  # type: ignore[misc]
+    assert report.verdict is Verdict.A_PROVEN
 
 
 # The recorded lead
