@@ -10,12 +10,18 @@ import re
 import shutil
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import example as explicit_case
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from finishproof.cli import main
+
+from .hostile.support import captured_command
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
@@ -286,6 +292,30 @@ def test_threshold_keeps_the_answer_on_one_line_for_long_names(tmp_path: Path) -
     first = text.splitlines()[0]
     assert first.startswith("AT_MOST  ") and "2 ms" in first and first.endswith(".")
     assert winner in text and sync in text
+    assert "#A " in first and f"#A = {winner}" in text
+
+
+def test_threshold_distinguishes_the_second_winner_from_an_event_named_b(tmp_path: Path) -> None:
+    race = example(PHOTO)
+    winner = "Y" * 64
+    race["query"] = ["B", winner]
+    race["observations"][0]["event"] = winner
+    text = run(tmp_path, "threshold", "-", "--sync", "s1", data=encoded(race))
+    assert "#B " in text.splitlines()[0] and f"#B = {winner}" in text
+
+
+def test_threshold_aliases_leave_room_for_both_thirteen_digit_limits(tmp_path: Path) -> None:
+    race = example(PHOTO)
+    race["clocks"][0]["correction"] = [10**12, 10**12]
+    race["clocks"][1]["correction"] = [-(10**12), 0]
+    first, second = race["observations"]
+    first["event"] = race["query"][0] = "X" * 64
+    first["reading"], second["reading"] = -(10**12), 5 * 10**11
+    first["error"] = second["error"] = 0
+    text = run(tmp_path, "threshold", "-", "--sync", "s1", data=encoded(race))
+    line = text.splitlines()[0]
+    assert line.startswith("AT_MOST  ") and "#A " in line and line.endswith(".")
+    assert "1000000000000 <= k <= 1499999999999" in line
 
 
 @pytest.mark.parametrize(
@@ -472,9 +502,85 @@ def test_event_names_and_large_numbers_fit_in_eighty_columns(tmp_path: Path, len
             if k == 4:
                 assert "YYYY wins" in text
         else:
-            assert f"A = {'X' * length}" in text and f"B = {'Y' * length}" in text
+            assert f"#A = {'X' * length}" in text and f"#B = {'Y' * length}" in text
         if k == 3:
-            assert re.search(r"tie\s*\|\s*\w+ wins", text, re.I)
+            winner = "XXXX" if length == 4 else "#A"
+            assert re.search(rf"tie\s*\|\s*{winner} wins", text)
+
+
+EVENT_NAME = st.sampled_from(["A", "B", "X" * 64, "Y" * 64]) | st.from_regex(
+    r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", fullmatch=True
+)
+
+
+def event_labels(text: str, query: list[str]) -> dict[str, str]:
+    definitions = re.findall(r"^ *(#\w+) = ([\w.-]+)$", text, re.M)
+    aliases = dict(definitions)
+    assert len(aliases) == len(definitions)
+    assert set(re.findall(r"#\w+", text)) == set(aliases)
+    if aliases:
+        assert aliases == {"#A": query[0], "#B": query[1]}
+    return {name: label for label, name in aliases.items()} or {name: name for name in query}
+
+
+@settings(derandomize=True, database=None, deadline=None, max_examples=80)
+@given(st.lists(EVENT_NAME, min_size=2, max_size=2, unique=True), st.booleans())
+@explicit_case(["X" * 64, "A"], False)
+@explicit_case(["Y" * 64, "B"], True)
+@explicit_case(["B", "A"], True)
+def test_event_labels_agree_with_json_in_every_part_of_the_report(names: list[str], reverse: bool) -> None:
+    race = example(CALIBRATED)
+    for observation, name in zip(race["observations"], names):
+        observation["event"] = name
+    query = race["query"] = names[::-1] if reverse else names
+    for k in (2, 4):
+        race["sync"][0]["range"] = [-k, k]
+        data = encoded(race)
+        answer = captured_command(["audit", "-", "--json"], data).answer()
+        reply = captured_command(["audit", "-"], data)
+        assert reply.code == 0 and not reply.err
+        assert [answer["a"], answer["b"]] == query
+        lines = reply.out.splitlines()
+        assert all(len(line) <= 80 for line in lines)
+        labels = event_labels(reply.out, query)
+        a, b = (labels[name] for name in query)
+        leader, other = (labels[name] for name in names)
+        assert f"{leader} by 5 ms" in lines[1]
+        assert f"T({b}) - T({a})" in lines[2]
+        times = re.findall(r"T\(([^)]+)\)", reply.out)
+        if k == 2:
+            assert answer["verdict"] == ("B_PROVEN" if reverse else "A_PROVEN")
+            winner = answer["b"] if reverse else answer["a"]
+            assert lines[0].startswith(f"{answer['verdict']}  {labels[winner]} won")
+            assert f"{leader} wins" in lines[3]
+            assert times == [b, a, other, leader, leader, other]
+        else:
+            assert answer["verdict"] == "UNDECIDED"
+            assert f"{leader} ahead" in lines[0] and f"{other} may have won" in lines[0]
+            assert f"{a} wins, tie, {b} wins" in lines[3]
+            assert re.search(rf"{re.escape(b)} wins\s*\|\s*{re.escape(a)} wins", reply.out)
+            assert times[:2] == [b, a] and sorted(times[2:]) == sorted([a, b])
+            rows = re.findall(r"^ +T\(([^)]+)\)\s+(-?\d+)\s*\|\s*(-?\d+)$", reply.out, re.M)
+            for column, bound in enumerate(("lower", "upper"), 1):
+                expected = answer["certificate"]["scenarios"][bound]["times"]
+                assert {row[0]: int(row[column]) for row in rows} == {
+                    labels[name]: time for name, time in expected.items()
+                }
+
+
+def test_assumed_sync_and_equal_names_in_different_lists_keep_distinct_aliases(tmp_path: Path) -> None:
+    race = example(PHOTO)
+    name = "L" * 64
+    race["query"][0] = race["observations"][0]["event"] = name
+    race["sync"][0]["id"] = race["observations"][0]["id"] = name
+    race["clocks"][0]["id"] = race["observations"][0]["clock"] = race["sync"][0]["from"] = name
+    text = run(tmp_path, "audit", "-", "--assume", f"{name}=2", data=encoded(race))
+    assert "sync #S" in text.splitlines()[0] and "sync #S lower" in text
+    assert text.count("T(#A)") == 3 and text.count("T(#B)") == 3
+    aliases = re.findall(rf"^ *(#\w+) = {name}$", text, re.M)
+    assert len(set(aliases)) == len(aliases) == 4
+    assert "#S" in aliases and "#A" in aliases
+    assert len(set(re.findall(r"C\((#\w+)\)", text))) == 1
 
 
 @pytest.mark.parametrize(
@@ -534,6 +640,25 @@ def test_verify_checks_the_query_before_opening_the_certificate(tmp_path: Path) 
     race["query"] = ["A", "A"]
     error = run(tmp_path, "verify", "-", "missing", data=encoded(race), code=2)
     assert error.startswith("error[E_QUERY] $.query")
+
+
+def test_verify_finishes_the_race_before_checking_the_assumption_limit(tmp_path: Path) -> None:
+    data = example(PHOTO)
+    data["query"] = ["A", "A"]
+    args = ("verify", "-", "missing", "--assume", "s1=-1")
+    assert run(tmp_path, *args, data=encoded(data), code=2).startswith("error[E_QUERY] $.query")
+    assert "--assume" in run(tmp_path, *args, data=PHOTO.read_bytes(), code=2)
+
+
+def test_verify_leaves_certificate_stdin_unread_for_an_unknown_sync(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with io.TextIOWrapper(io.BytesIO(b"{")) as source:
+        monkeypatch.setattr(sys, "stdin", source)
+        assert main(["verify", str(PHOTO), "-", "--assume", "other=0"]) == 2
+        assert source.buffer.tell() == 0
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err.startswith("error[E_REFERENCE] --assume:")
 
 
 def test_invalid_certificate_is_an_input_error_and_filename_errors_are_escaped(tmp_path: Path) -> None:
@@ -695,6 +820,68 @@ def test_a_closed_output_pipe_stops_without_a_traceback(tmp_path: Path) -> None:
             stderr=subprocess.PIPE, timeout=10,
         )
     assert completed.stderr == b""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a non-blocking POSIX pipe")
+def test_output_retries_only_the_unwritten_bytes_after_partial_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class PartialWriter(io.FileIO):
+        paused = False
+
+        def write(self, data: bytes | memoryview) -> int:
+            written = super().write(data[:37])
+            assert written is not None
+            if not self.paused:
+                self.paused = True
+                raise BlockingIOError(errno.EAGAIN, "write would block", written)
+            return written
+
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as source:
+        os.set_blocking(writer, False)
+        with io.TextIOWrapper(PartialWriter(writer, "wb")) as stream, monkeypatch.context() as patch:
+            patch.setattr(sys, "stdout", stream)
+            assert main(["verify", str(CALIBRATED), str(TAMPERED), "--json"]) == 4
+        answer = json.loads(source.read())
+    assert (answer["result"], answer["reason"]) == ("REJECTED", "R_CHAIN_WEIGHT")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a non-blocking POSIX pipe")
+def test_a_full_nonblocking_pipe_delivers_the_whole_json_without_changing_mode(tmp_path: Path) -> None:
+    race = example(PHOTO)
+    for index in range(60):
+        race["observations"].append({
+            "id": f"extra{index}", "event": f"{index:064}", "clock": "left", "reading": 0, "error": 0,
+        })
+    path = tmp_path / "large.json"
+    path.write_bytes(encoded(race))
+    script = """
+import os
+from finishproof.cli import main
+os.set_blocking(1, False)
+try:
+    while True:
+        os.write(1, b' ' * 4096)
+except BlockingIOError:
+    pass
+code = main()
+assert not os.get_blocking(1)
+raise SystemExit(code)
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, "audit", path, "--json"], cwd=tmp_path, env=ENV,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as process:
+        # Let the writer reach the full pipe before the first read.
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=1)
+        out, err = process.communicate(timeout=5)
+    assert process.returncode == 0 and not err, err
+    answer = json.loads(out)
+    assert answer["verdict"] == "UNDECIDED" and answer["gap"] == [-1, 11]
+    for scenario in answer["certificate"]["scenarios"].values():
+        assert set(scenario["times"]) == {o["event"] for o in race["observations"]}
 
 
 def test_a_keyboard_interrupt_stops_without_a_traceback(tmp_path: Path) -> None:

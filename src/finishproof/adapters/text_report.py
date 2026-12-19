@@ -11,12 +11,55 @@ from finishproof.application.threshold import ThresholdReport
 from finishproof.application.verify import VerifyReport
 from finishproof.domain.certificate import ConflictCertificate, ProvenCertificate
 from finishproof.domain.constraints import Edge, Node, NodeKind, edges_of
-from finishproof.domain.model import Interval, Observation, Query, Race, Scenario, Side, Step, Verdict
+from finishproof.domain.model import (
+    Interval, MeasurementKind, Observation, Query, Race, Scenario, Side, Step, Verdict,
+)
 from finishproof.domain.threshold import ThresholdResult
 from finishproof.domain.verdict import Outcome
 
 WIDTH = 80
 STEP_WIDTH = 27
+Key = tuple[MeasurementKind | NodeKind, str]
+
+
+def _node_key(node: Node) -> Key:
+    # A clock step and its correction refer to the same clock. An event can have the same spelling.
+    kind = MeasurementKind.CLOCK if node.kind is NodeKind.CORRECTION else node.kind
+    return kind, node.name
+
+
+class _Labels:
+    """One key for the whole report. No identifier can start with '#'."""
+
+    def __init__(self, query: Query, assumption: Assumption | None = None) -> None:
+        self.query = query
+        self.assumption = assumption
+        self.aliases: dict[Key, str] = {}
+
+    def name(self, key: Key) -> str:
+        return self.aliases.get(key, key[1])
+
+    def event(self, name: str) -> str:
+        return self.name((NodeKind.TIME, name))
+
+    def shown_query(self) -> Query:
+        return Query(self.event(self.query.first), self.event(self.query.second))
+
+    def shorten_query(self) -> None:
+        self.aliases[NodeKind.TIME, self.query.first] = "#A"
+        self.aliases[NodeKind.TIME, self.query.second] = "#B"
+
+    def shorten(self, edge: Edge, limit: int) -> None:
+        for key in ((edge.step.kind, edge.step.id), _node_key(edge.start), _node_key(edge.end)):
+            kind, name = key
+            if len(name) <= limit or key in self.aliases:
+                continue
+            if kind is NodeKind.TIME and name in (self.query.first, self.query.second):
+                self.shorten_query()
+            elif kind is MeasurementKind.SYNC and self.assumption and name == self.assumption.sync:
+                self.aliases[key] = "#S"
+            else:
+                self.aliases[key] = f"#{len(self.aliases) + 1}"
 
 
 def _text(lines: Iterable[str]) -> str:
@@ -27,17 +70,19 @@ def _text(lines: Iterable[str]) -> str:
     )
 
 
-def _with_assumption(assumption: Assumption | None, lines: list[str]) -> str:
-    if assumption is None:
-        return _text(lines)
-    sync, k = assumption.sync, assumption.k
-    sentence = f"Assume sync {sync} holds within {k} ms."
-    if len(sentence) <= WIDTH:
-        return _text([sentence, *lines])
-    compact = f"Assume {sync} +/-{k} ms"
-    if len(compact) <= WIDTH:
-        return _text([compact, *lines])
-    return _text([f"Assume sync #S holds within {k} ms.", lines[0], f"  #S = {sync}", *lines[1:]])
+def _with_assumption(
+    assumption: Assumption | None, lines: list[str], aliases: dict[Key, str] | None = None
+) -> str:
+    if aliases is None:
+        aliases = {}
+    if assumption is not None:
+        sync, k = assumption.sync, assumption.k
+        key = (MeasurementKind.SYNC, sync)
+        if len(f"Assume sync {sync} holds within {k} ms.") > WIDTH:
+            aliases[key] = "#S"
+        lines.insert(0, f"Assume sync {aliases.get(key, sync)} holds within {k} ms.")
+    lines.extend(f"  {label} = {name}" for (_, name), label in aliases.items())
+    return _text(lines)
 
 
 def _gap(gap: Interval) -> str:
@@ -60,23 +105,20 @@ def _lead(query: Query, lead: int) -> str:
 
 def audit(report: AuditReport, race: Race) -> str:
     certificate = report.certificate
+    labels = _Labels(certificate.query, report.assumption)
     if isinstance(certificate, ConflictCertificate):
         lines = [f"{report.verdict.value}  No scenario fits all measurements: they contradict each other."]
-        lines.extend(_conflict(certificate, assumed(race, report.assumption)))
+        lines.extend(_conflict(certificate, assumed(race, report.assumption), labels))
     else:
-        query = certificate.query
-        lines = _summary(report, certificate.gap, query)
-        # Keep both names or give a key. Truncating two similar names could hide which racer won.
-        if any(len(line) > WIDTH for line in lines):
-            query = Query("A", "B")
-            lines = _summary(report, certificate.gap, query)
-            lines.extend([f"A = {certificate.query.first}", f"B = {certificate.query.second}"])
-        lines.append("")
+        if any(len(line) > WIDTH for line in _summary(report, certificate.gap, certificate.query)):
+            labels.shorten_query()
         if len(report.possible) > 1:
-            lines.extend(_scenarios(certificate, query, report.possible, race))
+            evidence = list(_scenarios(certificate, labels, report.possible, race))
         else:
-            lines.extend(_proof(certificate, assumed(race, report.assumption)))
-    return _with_assumption(report.assumption, lines)
+            evidence = list(_proof(certificate, assumed(race, report.assumption), labels))
+        # A chain can need shorter names even when the summary fits.
+        lines = [*_summary(report, certificate.gap, labels.shown_query()), "", *evidence]
+    return _with_assumption(report.assumption, lines, labels.aliases)
 
 
 def _explanation(report: AuditReport, query: Query) -> str:
@@ -112,9 +154,10 @@ def _reading_error(scenario: Scenario, observation: Observation) -> int:
 
 
 def _scenarios(
-    certificate: ProvenCertificate, query: Query, possible: tuple[Outcome, ...], race: Race
+    certificate: ProvenCertificate, labels: _Labels, possible: tuple[Outcome, ...], race: Race
 ) -> Iterator[str]:
     low, high = certificate.scenarios.lower, certificate.scenarios.upper
+    query = labels.shown_query()
     # The report orders outcomes from A to B, i.e. from the largest to the smallest gap.
     left, right = _outcome(query, possible[-1]), _outcome(query, possible[0])
     left_width, right_width = max(15, len(left)), max(15, len(right))
@@ -138,56 +181,48 @@ def _scenarios(
             yield row(label, _reading_error(low, observation), _reading_error(high, observation))
     yield "True times (ms)"
     for event, time in low.times.items():
-        yield row(f"  T({event})", time, high.times[event])
+        yield row(f"  T({labels.event(event)})", time, high.times[event])
     yield row("Gap (ms)", certificate.gap.lo, certificate.gap.hi)
 
 
-def _node(node: Node, labels: dict[str, str] | None = None) -> str:
+def _node(node: Node, labels: _Labels) -> str:
     if node.kind is NodeKind.ZERO:
         return "ZERO"
     symbol = "C" if node.kind is NodeKind.CORRECTION else "T"
-    name = labels.get(node.name, node.name) if labels else node.name
-    return f"{symbol}({name})"
+    return f"{symbol}({labels.name(_node_key(node))})"
 
 
-def _step(number: int, step: Step, labels: dict[str, str] | None = None) -> str:
-    name = labels.get(step.id, step.id) if labels else step.id
+def _step(number: int, step: Step, labels: _Labels) -> str:
+    name = labels.name((step.kind, step.id))
     return f"{number}. {step.kind.value} {name} {step.side.value}"
 
 
-def _shorten(edge: Edge, labels: dict[str, str], limit: int) -> None:
-    # '#' cannot start a real identifier.
-    for name in (edge.step.id, edge.start.name, edge.end.name):
-        if len(name) > limit:
-            labels.setdefault(name, f"#{len(labels) + 1}")
+def _chain_line(number: int, edge: Edge, labels: _Labels) -> str:
+    difference = f"{_node(edge.end, labels)} - {_node(edge.start, labels)}"
+    return f"  {_step(number, edge.step, labels):<{STEP_WIDTH}} {difference} <= {edge.weight}"
 
 
-def _proof(certificate: ProvenCertificate, race: Race) -> Iterator[str]:
+def _proof(certificate: ProvenCertificate, race: Race, labels: _Labels) -> Iterator[str]:
     table = {edge.step: edge for edge in edges_of(race)}
-    labels: dict[str, str] = {}
+    chains: list[tuple[str, tuple[Step, ...], str]] = []
     if certificate.verdict in (Verdict.A_PROVEN, Verdict.TIE_PROVEN):
-        yield "Lower bound (ms)"
-        yield from _chain(table, certificate.chains.lower, f"gap >= {certificate.gap.lo}", labels)
+        chains.append(("Lower", certificate.chains.lower, f"gap >= {certificate.gap.lo}"))
     if certificate.verdict in (Verdict.B_PROVEN, Verdict.TIE_PROVEN):
-        yield "Upper bound (ms)"
-        yield from _chain(table, certificate.chains.upper, f"gap <= {certificate.gap.hi}", labels)
-    for name, label in labels.items():
-        yield f"  {label} = {name}"
+        chains.append(("Upper", certificate.chains.upper, f"gap <= {certificate.gap.hi}"))
+    # The last step of either chain can change the name needed in the very first step.
+    for _, steps, _ in chains:
+        for number, step in enumerate(steps, 1):
+            edge = table[step]
+            if len(_chain_line(number, edge, labels)) > WIDTH:
+                labels.shorten(edge, 8)
+    for side, steps, bound in chains:
+        yield f"{side} bound (ms)"
+        yield from _chain([table[step] for step in steps], bound, labels)
 
 
-def _chain(
-    table: dict[Step, Edge], steps: tuple[Step, ...], bound: str, labels: dict[str, str]
-) -> Iterator[str]:
-    edges = [table[step] for step in steps]
-
-    def line(number: int, edge: Edge) -> str:
-        difference = f"{_node(edge.end, labels)} - {_node(edge.start, labels)}"
-        return f"  {_step(number, edge.step, labels):<{STEP_WIDTH}} {difference} <= {edge.weight}"
-
+def _chain(edges: list[Edge], bound: str, labels: _Labels) -> Iterator[str]:
     for number, edge in enumerate(edges, 1):
-        if len(line(number, edge)) > WIDTH:
-            _shorten(edge, labels, 8)
-        yield line(number, edge)
+        yield _chain_line(number, edge, labels)
     difference = f"{_node(edges[-1].end, labels)} - {_node(edges[0].start, labels)}"
     total = sum(edge.weight for edge in edges)
     conclusion = f"{difference} <= {total}  ({bound})"
@@ -195,17 +230,16 @@ def _chain(
     yield aligned if len(aligned) <= WIDTH else f"  Sum  {conclusion}"
 
 
-def _conflict(certificate: ConflictCertificate, race: Race) -> Iterator[str]:
+def _conflict(certificate: ConflictCertificate, race: Race, labels: _Labels) -> Iterator[str]:
     table = {edge.step: edge for edge in edges_of(race)}
     edges = [table[step] for step in certificate.conflict]
     yield "C is a clock correction and T is a true time, both in ms."
-    labels: dict[str, str] = {}
     indent = STEP_WIDTH + 3
     for number, edge in enumerate(edges, 1):
         step = _step(number, edge.step, labels)
         if len(step) > STEP_WIDTH or indent + len(_conflict_row(edge, labels)) > WIDTH:
             # Five characters leave room for both nodes and a signed limit on an observation step.
-            _shorten(edge, labels, 5)
+            labels.shorten(edge, 5)
     rows = [_conflict_row(edge, labels) for edge in edges]
     weights = [f"(weight {edge.weight})" for edge in edges]
     width = max(map(len, rows))
@@ -219,11 +253,9 @@ def _conflict(certificate: ConflictCertificate, race: Race) -> Iterator[str]:
             yield f"{prefix}{row:<{width}}  {weight}"
     total = sum(edge.weight for edge in edges)
     yield f"  {'Sum':<{STEP_WIDTH}} 0 <= {total} ms, which is impossible."
-    for name, label in labels.items():
-        yield f"  {label} = {name}"
 
 
-def _conflict_row(edge: Edge, labels: dict[str, str]) -> str:
+def _conflict_row(edge: Edge, labels: _Labels) -> str:
     if edge.step.side is Side.LOWER:
         y, x, limit = edge.start, edge.end, f"at least {-edge.weight}"
     else:
@@ -257,7 +289,7 @@ def _answer(report: ThresholdReport, sync: str, winner: str | None) -> str:
         return f"INCONSISTENT  The measurements conflict even without sync {sync}."
     if report.smallest_consistent_k:
         limits = f"{report.smallest_consistent_k} <= k <= {report.k} ms"
-        return f"AT_MOST  Sync {sync} proves a win for {winner} when {limits}."
+        return f"AT_MOST  Sync {sync} proves {winner} wins when {limits}."
     return f"AT_MOST  {winner} is certain to win if sync {sync} holds within {report.k} ms."
 
 
@@ -267,7 +299,7 @@ def threshold(report: ThresholdReport) -> str:
     if len(lines[0]) > WIDTH:
         lines = [_answer(report, "#S", report.winner), f"  #S = {report.sync}"]
         if len(lines[0]) > WIDTH and report.winner is not None:
-            winner = "A" if report.winner == certificate.query.first else "B"
+            winner = "#A" if report.winner == certificate.query.first else "#B"
             lines[0] = _answer(report, "#S", winner)
             lines.append(f"  {winner} = {report.winner}")
     evidence = f"At k = {report.certificate_k} ms   {certificate.verdict.value}"
