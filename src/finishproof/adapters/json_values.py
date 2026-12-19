@@ -76,9 +76,13 @@ def integer(value: JsonValue, location: JsonPath, largest: int) -> int:
     return number
 
 
+def is_identifier(text: str) -> bool:
+    return _IDENTIFIER.fullmatch(text) is not None
+
+
 def identifier(value: JsonValue, location: JsonPath) -> str:
     text = string(value, location)
-    if not _IDENTIFIER.fullmatch(text):
+    if not is_identifier(text):
         raise InputError(
             ErrorCode.ID,
             location,

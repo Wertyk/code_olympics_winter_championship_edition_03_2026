@@ -7,7 +7,7 @@ from typing import Protocol
 
 from finishproof.application.assumption import Assumption, assumed
 from finishproof.domain.certificate import Certificate
-from finishproof.domain.model import Race, Verdict
+from finishproof.domain.model import Query, Race, Verdict
 from finishproof.domain.verifier import Rejection
 from finishproof.domain.verifier import verify as check
 
@@ -18,9 +18,10 @@ class CertificateReader(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class VerifyReport:
-    """`verdict` is the one that the certificate claims, whether or not it was verified."""
+    """The verdict and query belong to the certificate, even when it answers the wrong question."""
 
     verdict: Verdict
+    query: Query
     rejection: Rejection | None
     assumption: Assumption | None
 
@@ -44,4 +45,4 @@ def verify_from(
     effective = assumed(race, assumption)
     certificate = read_certificate()
     rejection = check(effective, certificate)
-    return VerifyReport(certificate.verdict, rejection, assumption)
+    return VerifyReport(certificate.verdict, certificate.query, rejection, assumption)

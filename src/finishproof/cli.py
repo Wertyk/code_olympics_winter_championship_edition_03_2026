@@ -11,6 +11,7 @@ from finishproof import __version__
 from finishproof.adapters import json_report, text_report
 from finishproof.adapters.certificate_json import read_certificate, write_certificate
 from finishproof.adapters.input_error import ErrorCode, InputError, escaped
+from finishproof.adapters.json_values import is_identifier
 from finishproof.adapters.race_json import read_race_with_identity
 from finishproof.adapters.streams import STANDARD_INPUT, write_output
 from finishproof.application.assumption import Assumption
@@ -99,7 +100,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _assumption(value: str) -> Assumption:
     sync, _, digits = value.partition("=")
-    if not sync or not digits.isascii() or not digits.isdecimal():
+    if not is_identifier(sync) or not digits.isascii() or not digits.isdecimal():
         raise UsageError(f"--assume expects ID=K with K from 0 to {LARGEST_K}")
     digits = digits.lstrip("0") or "0"
     if len(digits) > len(str(LARGEST_K)) or int(digits) > LARGEST_K:
@@ -130,6 +131,8 @@ def _arguments(argv: Sequence[str]) -> argparse.Namespace:
             if len(values) > 1:
                 raise UsageError(f"--{option} may appear only once")
             setattr(args, option, values[0])
+    if command == "threshold" and not is_identifier(args.sync):
+        raise UsageError("--sync expects a valid sync identifier")
     if command == "audit" and args.proof == STANDARD_INPUT:
         raise UsageError("--proof cannot write to standard input. Give an output file")
     if command == "verify" and args.race == args.certificate == STANDARD_INPUT:

@@ -24,7 +24,9 @@ from ..domain.races import late_right_clock, photo_finish
 def test_the_certificate_of_the_audit_is_verified_and_the_report_names_its_verdict() -> None:
     race_ = photo_finish(-2, 2)
     report = verify(race_, audit(race_).certificate)
-    assert report == VerifyReport(verdict=Verdict.A_PROVEN, rejection=None, assumption=None)
+    assert report == VerifyReport(
+        query=race_.query, verdict=Verdict.A_PROVEN, rejection=None, assumption=None
+    )
     assert report.verified
 
 

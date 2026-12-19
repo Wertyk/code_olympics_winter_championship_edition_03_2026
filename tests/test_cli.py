@@ -19,7 +19,10 @@ from hypothesis import example as explicit_case
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from finishproof.adapters.race_json import read_race
 from finishproof.cli import main
+from finishproof.domain.model import Scenario
+from finishproof.domain.verifier import verify_scenario
 
 from .hostile.support import captured_command
 
@@ -34,10 +37,10 @@ K = 2_000_000_000_000
 Document = dict[str, Any]
 
 AUDIT_FIELDS = ["verdict", "a", "b", "gap", "possible", "recorded_lead", "assume", "certificate"]
-VERIFY_FIELDS = ["result", "verdict", "reason", "detail", "assume"]
+VERIFY_FIELDS = ["result", "verdict", "a", "b", "reason", "detail", "assume"]
 THRESHOLD_FIELDS = [
     "sync", "result", "winner", "k", "smallest_consistent_k", "certificate_k",
-    "certificate", "counterexample", "conflict_below",
+    "certificate", "counterexample", "smallest_consistent_scenario", "conflict_below",
 ]
 
 
@@ -144,12 +147,19 @@ def test_audit_reports_the_worked_gap_and_writes_a_verifiable_certificate(
     assert certificate["verdict"] == verdict
     assert certificate.get("gap") == gap
     assert document(tmp_path, "verify", race, proof) == {
-        "result": "VERIFIED", "verdict": verdict, "reason": None, "detail": None, "assume": None,
+        "result": "VERIFIED", "verdict": verdict, "a": "A", "b": "B",
+        "reason": None, "detail": None, "assume": None,
     }
     text = run(tmp_path, "verify", race, proof)
     assert "VERIFIED" in text and verdict in text
-    first = text.splitlines()[0]
-    assert first.startswith("VERIFIED  ") and verdict in first and first.endswith(".")
+    first, _ = opening(text.splitlines(), "VERIFIED")
+    if len(first) <= 80:
+        assert first == text.splitlines()[0]
+    claim = {
+        "UNDECIDED": "A or B may have won", "A_PROVEN": "A won", "TIE_PROVEN": "A and B tied",
+        "INCONSISTENT": "the measurements contradict each other",
+    }[verdict]
+    assert f"proves that {claim} ({verdict})" in first
     assert ("conflict" if gap is None else "chain") in text.lower()
 
 
@@ -161,6 +171,7 @@ def test_only_the_lower_bound_of_the_tampered_proof_was_changed(tmp_path: Path) 
     assert "REJECTED" in text and "R_CHAIN_WEIGHT" in text
     first = text.splitlines()[0]
     assert first.startswith("REJECTED  ") and "R_CHAIN_WEIGHT" in first and first.endswith(".")
+    assert "does not prove that A won" in first
     for detail in (text, answer["detail"]):
         assert "-1" in detail and "-2" in detail
     restored = example(TAMPERED)
@@ -207,6 +218,44 @@ def test_reversing_the_query_reverses_the_gap_and_recorded_lead(
     assert (answer["verdict"], answer["gap"], answer["possible"]) == (verdict, gap, possible)
 
 
+@pytest.mark.parametrize(
+    ("winner", "loser", "reverse", "k", "verdict", "claim"),
+    [
+        ("A", "B", True, 2, "B_PROVEN", "won"),
+        ("X" * 64, "A", False, 2, "A_PROVEN", "won"),
+        ("Red", "Blue", False, 3, "A_OR_TIE", "won or tied"),
+        ("Red", "Blue", True, 3, "B_OR_TIE", "won or tied"),
+    ],
+)
+def test_verify_names_the_winner_of_the_audited_query(
+    tmp_path: Path, winner: str, loser: str, reverse: bool, k: int, verdict: str, claim: str
+) -> None:
+    race = example(PHOTO)
+    race["query"] = [loser, winner] if reverse else [winner, loser]
+    race["observations"][0]["event"], race["observations"][1]["event"] = winner, loser
+    race["sync"][0]["range"] = [-k, k]
+    data = encoded(race)
+    audit = run(tmp_path, "audit", "-", "--proof", "proof", data=data)
+    assert audit.startswith(verdict + "  ") and winner in audit.splitlines()[0]
+    checked = run(tmp_path, "verify", "-", "proof", data=data)
+    headline = " ".join(line.strip() for line in checked.splitlines()[:-1])
+    assert headline.startswith("VERIFIED  ") and headline.endswith(f"({verdict}).")
+    assert f"proves that {winner} {claim}" in headline
+    answer = document(tmp_path, "verify", "-", "proof", data=data)
+    assert [answer["a"], answer["b"]] == race["query"]
+    assert (answer["result"], answer["verdict"]) == ("VERIFIED", verdict)
+
+
+def test_rejection_names_the_query_in_the_certificate_even_when_the_race_disagrees(tmp_path: Path) -> None:
+    proof = example(TAMPERED)
+    proof["query"] = ["Red", "Blue"]
+    data = encoded(proof)
+    text = run(tmp_path, "verify", CALIBRATED, "-", code=4, data=data)
+    assert "does not prove that Red won (R_QUERY)" in text
+    answer = document(tmp_path, "verify", CALIBRATED, "-", code=4, data=data)
+    assert (answer["a"], answer["b"], answer["reason"]) == ("Red", "Blue", "R_QUERY")
+
+
 def test_multiple_observations_leave_the_recorded_lead_out_of_the_text(tmp_path: Path) -> None:
     race = example(EXAMPLES / "one_clock.json")
     race["clocks"][0]["correction"] = [-3, 3]
@@ -240,7 +289,17 @@ def check_threshold_certificates(cwd: Path, race: Path, answer: Document) -> Non
 
     check(answer["certificate"], answer["certificate_k"])
     minimum = answer["smallest_consistent_k"]
+    witness = answer["smallest_consistent_scenario"]
+    if minimum is None:
+        assert answer["result"] == "INCONSISTENT" and witness is None
+    else:
+        assert type(minimum) is int and 0 <= minimum <= K
+        assert isinstance(witness, dict) and list(witness) == ["corrections", "times"]
+        limited = read_race(race).with_sync_limit(answer["sync"], minimum)
+        rejection = verify_scenario(limited, Scenario(**witness))
+        assert rejection is None, rejection.reason.value
     if minimum:
+        assert answer["conflict_below"] is not None
         assert answer["conflict_below"]["verdict"] == "INCONSISTENT"
         check(answer["conflict_below"], minimum - 1)
     else:
@@ -263,6 +322,8 @@ def test_threshold_replaces_the_file_range_and_a_tie_is_possible_one_ms_later(
     times = counter["scenario"]["times"]
     assert times["A"] == times["B"]
     check_threshold_certificates(tmp_path, race, answer)
+    with pytest.raises(AssertionError):
+        check_threshold_certificates(tmp_path, race, {**answer, "smallest_consistent_k": 1})
     text = run(tmp_path, "threshold", race, "--sync", "s1")
     assert "AT_MOST" in text and "s1" in text
     assert re.search(r"k\s*=\s*2.*A_PROVEN", text)
@@ -281,6 +342,9 @@ def test_threshold_proves_a_win_only_between_the_consistency_and_winning_limits(
     assert (answer["smallest_consistent_k"], answer["certificate_k"]) == (3, 4)
     assert (answer["counterexample"]["k"], answer["counterexample"]["gap"]) == (5, 0)
     check_threshold_certificates(tmp_path, path, answer)
+    for false_minimum, reason in ((2, "R_SCENARIO_VIOLATION"), (4, "R_CYCLE_WEIGHT")):
+        with pytest.raises(AssertionError, match=reason):
+            check_threshold_certificates(tmp_path, path, {**answer, "smallest_consistent_k": false_minimum})
 
 
 def opening(lines: list[str], code: str) -> tuple[str, list[str]]:
@@ -651,6 +715,22 @@ def test_missing_arguments_are_identified_by_name(tmp_path: Path) -> None:
 )
 def test_assumptions_require_an_id_and_an_in_range_unsigned_integer(tmp_path: Path, value: str) -> None:
     assert "--assume" in run(tmp_path, "audit", PHOTO, "--assume", value, "--json", code=2)
+
+
+@pytest.mark.parametrize("sync", ["_bad", "", "s/1", "s\u2603", "s" * 65])
+@pytest.mark.parametrize("command", ["audit", "verify", "threshold"])
+def test_invalid_sync_identifiers_precede_file_and_stdin_reads(
+    command: str, sync: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    option, value = ("--sync", sync) if command == "threshold" else ("--assume", f"{sync}=2")
+    proof = ["missing-proof"] if command == "verify" else []
+    with io.TextIOWrapper(io.BytesIO(b"{")) as source:
+        monkeypatch.setattr(sys, "stdin", source)
+        for race in ("-", "missing-race"):
+            assert main([command, race, *proof, option, value]) == 2
+            assert source.buffer.tell() == 0
+            captured = capsys.readouterr()
+            assert not captured.out and option in captured.err and "E_REFERENCE" not in captured.err
 
 
 @pytest.mark.parametrize(

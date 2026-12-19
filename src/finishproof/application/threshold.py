@@ -15,7 +15,7 @@ from finishproof.application.assumption import require_k
 from finishproof.application.audit import InternalError
 from finishproof.domain.certificate import Certificate, ConflictCertificate
 from finishproof.domain.certify import certify
-from finishproof.domain.model import LARGEST_K, Race, Verdict, require_exact
+from finishproof.domain.model import LARGEST_K, Race, Scenario, Verdict, require_exact
 from finishproof.domain.solver import Conflict
 from finishproof.domain.threshold import Counterexample, Threshold, ThresholdResult, find_threshold
 from finishproof.domain.verifier import Rejection, verify, verify_scenario
@@ -39,6 +39,7 @@ class ThresholdReport:
     certificate_k: int
     certificate: Certificate
     counterexample: Counterexample | None
+    smallest_consistent_scenario: Scenario | None
     conflict_below: ConflictCertificate | None
 
 
@@ -84,6 +85,7 @@ def _checked_report(race: Race, sync_id: str, found: Threshold) -> ThresholdRepo
         certificate_k=found.evidence_k,
         certificate=certificate,
         counterexample=found.counterexample,
+        smallest_consistent_scenario=found.smallest_consistent_scenario,
         conflict_below=conflict_below,
     )
 

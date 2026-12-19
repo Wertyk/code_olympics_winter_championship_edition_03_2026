@@ -37,6 +37,8 @@ def verify(report: VerifyReport) -> str:
     return json.dumps({
         "result": "VERIFIED" if report.verified else "REJECTED",
         "verdict": report.verdict.value,
+        "a": report.query.first,
+        "b": report.query.second,
         "reason": None if rejection is None else rejection.reason.value,
         "detail": None if rejection is None else rejection.detail,
         "assume": _assume(report.assumption),
@@ -45,6 +47,7 @@ def verify(report: VerifyReport) -> str:
 
 def threshold(report: ThresholdReport) -> str:
     counter = report.counterexample
+    scenario = report.smallest_consistent_scenario
     conflict = report.conflict_below
     return json.dumps({
         "sync": report.sync,
@@ -59,5 +62,6 @@ def threshold(report: ThresholdReport) -> str:
             "gap": counter.gap,
             "scenario": scenario_document(counter.scenario),
         },
+        "smallest_consistent_scenario": None if scenario is None else scenario_document(scenario),
         "conflict_below": None if conflict is None else certificate_document(conflict),
     })

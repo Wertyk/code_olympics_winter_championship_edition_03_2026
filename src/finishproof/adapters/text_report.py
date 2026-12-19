@@ -285,13 +285,27 @@ def _conflict_row(edge: Edge, labels: _Labels) -> str:
     return f"{quantity} is {limit}"
 
 
+def _claim(query: Query, verdict: Verdict) -> str:
+    a, b = query.first, query.second
+    return {
+        Verdict.A_PROVEN: f"{a} won",
+        Verdict.B_PROVEN: f"{b} won",
+        Verdict.TIE_PROVEN: f"{a} and {b} tied",
+        Verdict.A_OR_TIE: f"{a} won or tied",
+        Verdict.B_OR_TIE: f"{b} won or tied",
+        Verdict.UNDECIDED: f"{a} or {b} may have won",
+        Verdict.INCONSISTENT: "the measurements contradict each other",
+    }[verdict]
+
+
 def verify(report: VerifyReport) -> str:
+    claim = _claim(report.query, report.verdict)
     if report.rejection is not None:
         reason = report.rejection.reason.value
-        lines = [f"REJECTED  The certificate does not prove {report.verdict.value} ({reason})."]
+        lines = [f"REJECTED  The certificate does not prove that {claim} ({reason})."]
         lines.append(fill(report.rejection.detail, width=70, break_on_hyphens=False))
     else:
-        lines = [f"VERIFIED  The certificate proves the verdict {report.verdict.value}."]
+        lines = [f"VERIFIED  The certificate proves that {claim} ({report.verdict.value})."]
         if report.verdict is Verdict.INCONSISTENT:
             lines.append("Checked the query and the closed conflict with negative total weight.")
         else:
