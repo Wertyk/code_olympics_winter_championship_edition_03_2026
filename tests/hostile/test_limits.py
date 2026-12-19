@@ -64,12 +64,12 @@ def padded(document: Document, size: int) -> bytes:
     return data
 
 
-@pytest.mark.parametrize("operation", [
-    pytest.param("audit", id="H-01"),
-    pytest.param("verify", id="H-02"),
-    pytest.param("threshold", id="H-03"),
+@pytest.mark.parametrize(("operation", "expected"), [
+    pytest.param("audit", "A_PROVEN", id="H-01"),
+    pytest.param("verify", "VERIFIED", id="H-02"),
+    pytest.param("threshold", "AT_MOST", id="H-03"),
 ])
-def test_within_budget(operation: str, tmp_path: Path) -> None:
+def test_within_budget(operation: str, expected: str, tmp_path: Path) -> None:
     race = full_race()
     assert len(race["clocks"]) + len({o["event"] for o in race["observations"]}) == 64
     assert sum(len(race[key]) for key in ("clocks", "observations", "sync")) == 256
@@ -79,41 +79,45 @@ def test_within_budget(operation: str, tmp_path: Path) -> None:
         proof = tmp_path / "proof.json"
         proof.write_bytes(padded(full_proof(), PROOF_BYTES))
         answer = command("verify", path, proof, timed=True).answer()
-        assert (answer["result"], answer["verdict"], answer["reason"]) == ("VERIFIED", "A_PROVEN", None)
+        assert (answer["result"], answer["verdict"], answer["reason"]) == (expected, "A_PROVEN", None)
     elif operation == "audit":
         answer = command("audit", path, timed=True).answer()
-        assert answer["verdict"] == "A_PROVEN" and answer["gap"] == [LIMIT, 3 * LIMIT]
+        assert answer["verdict"] == expected and answer["gap"] == [LIMIT, 3 * LIMIT]
         assert answer["recorded_lead"] == 2 * LIMIT
     else:
         answer = command("threshold", path, "--sync", "s", timed=True).answer()
-        assert (answer["result"], answer["winner"], answer["k"]) == ("AT_MOST", "A", 2 * LIMIT - 1)
+        assert (answer["result"], answer["winner"], answer["k"]) == (expected, "A", 2 * LIMIT - 1)
         assert answer["smallest_consistent_k"] == 0
         assert answer["certificate"]["gap"] == [1, 4 * LIMIT - 1]
         counter = answer["counterexample"]
         assert (counter["k"], counter["gap"]) == (2 * LIMIT, 0)
 
 
-@pytest.mark.parametrize("kind", [pytest.param("race", id="H-04"), pytest.param("proof", id="H-05")])
-def test_one_byte_over(kind: str) -> None:
+@pytest.mark.parametrize(("kind", "error"), [
+    pytest.param("race", "E_TOO_LARGE", id="H-04"), pytest.param("proof", "E_TOO_LARGE", id="H-05"),
+])
+def test_one_byte_over(kind: str, error: str) -> None:
     if kind == "race":
         args = ("audit", "-")
         data = padded(full_race(), RACE_BYTES + 1)
     else:
         args = ("verify", str(CALIBRATED), "-")
         data = PROOF.read_bytes().ljust(PROOF_BYTES + 1)
-    command(*args, data=data).error("E_TOO_LARGE")
+    command(*args, data=data).error(error)
     # Leave bytes available beyond the permitted lookahead.
-    command(*args, data=data + b" " * 1_000_000).error("E_TOO_LARGE")
+    command(*args, data=data + b" " * 1_000_000).error(error)
 
 
-@pytest.mark.parametrize("extra", [pytest.param("event", id="H-06"), pytest.param("sync", id="H-07")])
-def test_one_over_count(extra: str) -> None:
+@pytest.mark.parametrize(("extra", "error"), [
+    pytest.param("event", "E_LIMIT", id="H-06"), pytest.param("sync", "E_LIMIT", id="H-07"),
+])
+def test_one_over_count(extra: str, error: str) -> None:
     race = full_race()
     if extra == "event":
         race["observations"][-1]["event"] = "new"
     else:
         race["sync"].append({**race["sync"][0], "id": "extra"})
-    command("audit", "-", data=encoded(race)).error("E_LIMIT")
+    command("audit", "-", data=encoded(race)).error(error)
 
 
 @pytest.mark.parametrize(

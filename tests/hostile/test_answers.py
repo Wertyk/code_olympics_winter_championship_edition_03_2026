@@ -56,20 +56,24 @@ def test_gap_and_lead(
     assert answer["certificate"]["verdict"] == verdict
 
 
-@pytest.mark.parametrize("assumption", [pytest.param("s1=3", id="A-13")])
-def test_reversed_zero_bound(assumption: str) -> None:
+@pytest.mark.parametrize(("assumption", "verdict", "gap"), [
+    pytest.param("s1=3", "B_OR_TIE", [-10, 0], id="A-13"),
+])
+def test_reversed_zero_bound(assumption: str, verdict: str, gap: list[int]) -> None:
     data = changed(PHOTO, ["B", "A"], "query")
     answer = command("audit", "-", "--assume", assumption, data=data).answer()
     assert answer["assume"] == {"sync": "s1", "k": 3}
-    assert (answer["verdict"], answer["gap"]) == ("B_OR_TIE", [-10, 0])
+    assert (answer["verdict"], answer["gap"]) == (verdict, gap)
     assert (answer["recorded_lead"], answer["possible"]) == (-5, ["TIE", "B"])
 
 
-@pytest.mark.parametrize("race", [pytest.param(EXAMPLES / "contradiction.json", id="A-14")])
-def test_conflict_verified(race: Path) -> None:
+@pytest.mark.parametrize(("race", "result"), [
+    pytest.param(EXAMPLES / "contradiction.json", "VERIFIED", id="A-14"),
+])
+def test_conflict_verified(race: Path, result: str) -> None:
     proof = ROOT / "tests" / "adapters" / "contradiction.certificate.json"
     answer = command("verify", race, proof).answer()
-    assert (answer["result"], answer["verdict"], answer["reason"]) == ("VERIFIED", "INCONSISTENT", None)
+    assert (answer["result"], answer["verdict"], answer["reason"]) == (result, "INCONSISTENT", None)
 
 
 def offset_clocks() -> bytes:
@@ -95,8 +99,8 @@ def check_evidence(data: bytes, proof: Document, k: int, path: Path) -> None:
 K = 2_000_000_000_000
 
 
-@pytest.mark.parametrize("winner", [pytest.param("X" * 64, id="A-19")])
-def test_winner_alias_is_unambiguous(winner: str) -> None:
+@pytest.mark.parametrize(("winner", "verdict"), [pytest.param("X" * 64, "A_PROVEN", id="A-19")])
+def test_winner_alias_is_unambiguous(winner: str, verdict: str) -> None:
     race = json.loads(CALIBRATED.read_bytes())
     race["query"] = [winner, "A"]
     for observation, event in zip(race["observations"], race["query"]):
@@ -104,7 +108,7 @@ def test_winner_alias_is_unambiguous(winner: str) -> None:
     reply = captured_command(["audit", "-"], encoded(race))
     assert reply.code == 0 and not reply.err
     lines = reply.out.splitlines()
-    assert lines[0].startswith(f"A_PROVEN  {winner} won")
+    assert lines[0].startswith(f"{verdict}  {winner} won")
     assert lines[1].startswith("    ") and lines[1].endswith(".")
     assert lines[2:4] == [f"  #A = {winner}", "  #B = A"]
     assert "T(#A) - T(#B) <= -1" in reply.out

@@ -62,34 +62,34 @@ def test_reading_error(tokens: tuple[bytes, ...], error: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "args",
+    ("args", "exits"),
     [
-        pytest.param((), id="E-08"),
-        pytest.param(("verify", "-", "-"), id="M-16"),
-        pytest.param(("audit", PHOTO, "--proof", "-"), id="M-17"),
-        pytest.param(("audit", PHOTO, "--assume", "s1=0", "--assume", "s1=3"), id="M-25"),
+        pytest.param((), (2,), id="E-08"),
+        pytest.param(("verify", "-", "-"), (2,), id="M-16"),
+        pytest.param(("audit", PHOTO, "--proof", "-"), (2,), id="M-17"),
+        pytest.param(("audit", PHOTO, "--assume", "s1=0", "--assume", "s1=3"), (2,), id="M-25"),
     ],
 )
-def test_usage_error(args: tuple[str | Path, ...]) -> None:
-    assert command(*args).code == 2
+def test_usage_error(args: tuple[str | Path, ...], exits: tuple[int, ...]) -> None:
+    assert command(*args).code in exits
 
 
-@pytest.mark.parametrize("query", [pytest.param(["A", "A"], id="M-18")])
-def test_race_precedes_proof(query: list[str], tmp_path: Path) -> None:
+@pytest.mark.parametrize(("query", "error"), [pytest.param(["A", "A"], "E_QUERY", id="M-18")])
+def test_race_precedes_proof(query: list[str], error: str, tmp_path: Path) -> None:
     data = changed(PHOTO, query, "query")
-    command("verify", "-", tmp_path / "absent", data=data).error("E_QUERY")
+    command("verify", "-", tmp_path / "absent", data=data).error(error)
 
 
-@pytest.mark.parametrize("destination", [pytest.param("race.json", id="M-19")])
-def test_proof_preserves_race(destination: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("destination", "error"), [pytest.param("race.json", "E_IO", id="M-19")])
+def test_proof_preserves_race(destination: str, error: str, tmp_path: Path) -> None:
     race = tmp_path / destination
     race.write_bytes(PHOTO.read_bytes())
-    command("audit", race, "--proof", race).error("E_IO")
+    command("audit", race, "--proof", race).error(error)
     assert race.read_bytes() == PHOTO.read_bytes()
 
 
-@pytest.mark.parametrize("destination", [pytest.param("redirected.json", id="M-26")])
-def test_redirected_race_is_preserved(destination: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("destination", "error"), [pytest.param("redirected.json", "E_IO", id="M-26")])
+def test_redirected_race_is_preserved(destination: str, error: str, tmp_path: Path) -> None:
     race = tmp_path / destination
     data = PHOTO.read_bytes()
     race.write_bytes(data)
@@ -104,12 +104,12 @@ def test_redirected_race_is_preserved(destination: str, tmp_path: Path) -> None:
             )
         assert race.read_bytes() == data, source
         assert result.returncode == 2 and result.stdout == b""
-        assert result.stderr.startswith(b"error[E_IO]")
+        assert result.stderr.startswith(f"error[{error}]".encode("ascii"))
 
 
 @pytest.mark.skipif(os.name != "posix", reason="needs a non-blocking POSIX pipe")
-@pytest.mark.parametrize("tail", [pytest.param(b"{}", id="M-27")])
-def test_verify_waits_for_eof(tail: bytes) -> None:
+@pytest.mark.parametrize(("tail", "error"), [pytest.param(b"{}", "E_JSON", id="M-27")])
+def test_verify_waits_for_eof(tail: bytes, error: str) -> None:
     reader, writer = os.pipe()
     with os.fdopen(reader, "rb") as source, os.fdopen(writer, "wb", buffering=0) as sink:
         os.set_blocking(reader, False)
@@ -127,23 +127,23 @@ def test_verify_waits_for_eof(tail: bytes) -> None:
             out, err = process.communicate(timeout=5)
         assert not os.get_blocking(reader)
     assert not out
-    Reply(process.returncode, out.decode("ascii"), err.decode("ascii")).error("E_JSON")
+    Reply(process.returncode, out.decode("ascii"), err.decode("ascii")).error(error)
 
 
-@pytest.mark.parametrize("assumption", [pytest.param("absent=2", id="M-28")])
-def test_assumption_precedes_proof(assumption: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("assumption", "error"), [pytest.param("absent=2", "E_REFERENCE", id="M-28")])
+def test_assumption_precedes_proof(assumption: str, error: str, tmp_path: Path) -> None:
     missing = tmp_path / "missing"
     command("verify", "-", missing, "--assume", assumption, data=b"{}").error("E_FIELD")
     reply = command("verify", PHOTO, missing, "--assume", assumption)
-    reply.error("E_REFERENCE")
+    reply.error(error)
     assert " --assume:" in reply.err
 
 
-@pytest.mark.parametrize("sync", [pytest.param("left", id="M-20")])
-def test_clock_is_not_a_sync(sync: str) -> None:
+@pytest.mark.parametrize(("sync", "error"), [pytest.param("left", "E_REFERENCE", id="M-20")])
+def test_clock_is_not_a_sync(sync: str, error: str) -> None:
     for args in [("threshold", PHOTO, "--sync", sync), ("audit", PHOTO, "--assume", f"{sync}=0")]:
         reply = command(*args)
-        reply.error("E_REFERENCE")
+        reply.error(error)
         assert f" {args[2]}:" in reply.err
 
 

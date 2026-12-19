@@ -8,14 +8,14 @@ The expected answers come from [SPEC.md](SPEC.md). Section references below poin
 | Claim | Independent check | Test |
 |---|---|---|
 | Both wins fit | §2 by hand | `test_text_scenarios_satisfy_every_measurement_and_show_opposite_winners` |
-| Exact gap | Enumerate §2 | `test_solver_and_oracle_agree_on_contradiction_bounds_and_tie` |
+| Exact gap | Enumerate §6.1 | `test_photo_finish_gap_outcomes_and_scenario_count_follow_the_sync_range` |
 | All outcomes | Oracle signs vs §4 | `test_audit_and_oracle_agree_on_fixed_races_with_every_verdict` |
 | Ties count | §4 at zero | `test_every_pair_of_bounds_from_minus_1_to_1_has_the_verdict_of_the_table` |
 | Shared correction | C − C = 0 | `test_a_correction_shared_by_one_clock_cancels_out_of_the_gap` |
 | Tightened sync | §6.1 by hand | `test_audit_and_verify_use_the_stated_assumption` |
 | Chain proves a win | §6.1 sum | `test_the_lower_chain_of_section_6_1_proves_a_gap_of_at_least_1` |
 | Bounds attained | §§2, 5 | `test_the_report_carries_a_certificate_whose_evidence_holds_for_the_race` |
-| Last winning limit | Enumerate k | `test_evidence_matches_the_oracle_for_every_threshold_result` |
+| Last winning limit | Enumerate k | `test_photo_finish_last_winning_limit_matches_enumeration` |
 | Conflict | 2 − 10 + 2 = −6 | `test_contradiction_names_the_three_measurements_and_the_impossible_sum` |
 | Saved proof | §§5, 6, 8 | `test_audit_reports_the_worked_gap_and_writes_a_verifiable_certificate` |
 | Forgery rejected | §5.4, −1 ≠ −2 | `test_only_the_lower_bound_of_the_tampered_proof_was_changed` |
@@ -48,8 +48,8 @@ for empty, malformed, huge and ambiguous inputs, including the exit code rules.
   every reading preserves the gap. These checks also work when enumeration would be too expensive.
 - **Forgery.** Change a step, bound, witness or verdict. Check the first applicable rejection, including
   competing faults. Alternative valid chains must still pass. A negative path must close to prove a conflict.
-- **Fault injection.** Each of the **13 guards** runs a check, changes one component in memory, requires
-  that check to fail, then restores the original. Run them with `python3 run_tests.py tests/test_guards.py`.
+- **Fault injection.** The **15 guards** include a self-test. Only a failure in the check counts.
+  Run them with `python3 run_tests.py tests/test_guards.py`.
 
 ## Mutation results
 

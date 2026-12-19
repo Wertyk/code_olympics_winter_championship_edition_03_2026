@@ -15,6 +15,11 @@ from pathlib import Path
 
 import pytest
 
+from finishproof.adapters.race_json import read_race
+from finishproof.domain.model import Race, Scenario
+from finishproof.domain.solver import Solution, solve
+
+from .evidence import assert_reaches, weights
 from .oracle import test_audit_against_oracle as audits
 from .oracle import test_threshold_against_oracle as thresholds
 
@@ -63,6 +68,104 @@ def test_readme_commands_reproduce_the_transcripts_in_order(tmp_path: Path) -> N
         assert result.returncode == code, (command, result.stdout, result.stderr)
         assert result.stdout == ("" if code == 2 else shown), command
         assert result.stderr == (shown if code == 2 else ""), command
+
+
+def test_readme_labels_the_nonzero_exits_beside_their_examples() -> None:
+    readme = document("README.md")
+    for number, code in ((3, 4), (4, 3), (5, 2)):
+        caption = readme.split(f"**{number}. ", 1)[1].split("```", 1)[0]
+        assert re.search(rf"\bexit code {code}\b", caption, re.I)
+
+
+def table(page: str, header: str) -> list[list[str]]:
+    heading = f"| {header} |\n"
+    assert page.count(heading) == 1
+    _, *rows = page.split(heading)[1].split("\n\n", 1)[0].splitlines()
+    return [row.strip("| ").replace("−", "-").split(" | ") for row in rows]
+
+
+def check_finishes(page: str, race: Race) -> None:
+    solution = solve(race)
+    assert isinstance(solution, Solution)
+    finishes = table(page, "Finish | L | R | a | b | T(A) | T(B) | Gap")
+    expected = [("B wins", solution.lower), ("A wins", solution.upper), ("Tie", 0)]
+    for (finish, *cells), (label, bound) in zip(finishes, expected, strict=True):
+        left, right, a, b, first, second, gap = map(int, cells)
+        assert (finish, gap) == (label, bound)
+        scenario = Scenario({"left": left, "right": right}, {"A": first, "B": second})
+        assert_reaches(race, scenario, gap)
+        for observation, error in zip(race.observations, (a, b), strict=True):
+            time = observation.reading + scenario.corrections[observation.clock] + error
+            assert scenario.times[observation.event] == time
+        if finish == "Tie":
+            assert solution.tie_scenario is not None
+            assert_reaches(race.with_sync_limit("s1", 3), scenario, gap)
+
+
+def check_lower_chain(page: str, race: Race, solution: Solution) -> None:
+    steps = table(page, "Step | Inequality | Weight")
+    chain = solution.lower_chain
+    assert [row[0] for row in steps] == [f"{step.id}, {step.side.value}" for step in chain] + ["Sum"]
+    first, second = race.observations
+    assert [row[1] for row in steps] == [
+        f"R - T(B) ≤ -({second.reading} - {second.error})",
+        f"L - R ≤ {-race.syncs[0].range.lo}",
+        f"T(A) - L ≤ {first.reading} + {first.error}",
+        f"T(A) - T(B) ≤ {-solution.lower}",
+    ]
+    values = weights(race, chain)
+    assert [int(row[2]) for row in steps] == [*values, sum(values)]
+    assert sum(values) == -solution.lower
+
+
+def check_distances(page: str, race: Race, solution: Solution) -> None:
+    distances = table(page, "Values | ZERO | L | R | T(A) | T(B) | Gap")
+    assert [row[0] for row in distances] == [
+        "Distances from B", "After shifting", "Distances from A", "After shifting",
+    ]
+    for index, source, scenario, gap in (
+        (0, "B", solution.lower_scenario, solution.lower),
+        (2, "A", solution.upper_scenario, solution.upper),
+    ):
+        assert_reaches(race, scenario, gap)
+        shifted = [0, scenario.corrections["left"], scenario.corrections["right"],
+                   scenario.times["A"], scenario.times["B"]]
+        # Undo the shift by anchoring the source at zero. The gap is a difference in both rows.
+        raw = [value - scenario.times[source] for value in shifted]
+        assert list(map(int, distances[index][1:])) == [*raw, gap]
+        assert list(map(int, distances[index + 1][1:])) == [*shifted, gap]
+
+
+def check_photo_finish_tables(page: str) -> None:
+    race = read_race(ROOT / "examples" / "photo_finish.json")
+    check_finishes(page, race)
+    limited = race.with_sync_limit("s1", 2)
+    solution = solve(limited)
+    assert isinstance(solution, Solution)
+    check_lower_chain(page, limited, solution)
+    check_distances(page, limited, solution)
+
+
+def test_design_tables_match_the_photo_finish_measurements_and_solver() -> None:
+    check_photo_finish_tables(document("DESIGN.md"))
+
+
+@pytest.mark.parametrize(
+    ("original", "wrong"),
+    [
+        ("10003 | 10002", "10004 | 10002"),
+        ("Tie | 2 | −1 | 1", "Tie | 2 | −1 | 0"),
+        ("−(10005 − 1)", "−(10005 − 2)"),
+        ("≤ 2 | 2", "≤ 2 | 3"),
+        ("Distances from B | −10002", "Distances from B | −10001"),
+        ("After shifting | 0 | −2", "After shifting | 0 | −1"),
+    ],
+)
+def test_a_wrong_number_in_a_design_table_is_detected(original: str, wrong: str) -> None:
+    page = document("DESIGN.md")
+    assert page.count(original) == 1
+    with pytest.raises(AssertionError):
+        check_photo_finish_tables(page.replace(original, wrong))
 
 
 def test_runtime_needs_only_the_documented_python_and_standard_library() -> None:

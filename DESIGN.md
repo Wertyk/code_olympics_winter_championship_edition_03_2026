@@ -26,8 +26,7 @@ You can check the two finishes in the [README](README.md) by substitution.
 | A wins | −2 | 2 | −1 | 1 | 9997 | 10008 | 11 |
 | Tie | 2 | −1 | 1 | −1 | 10003 | 10003 | 0 |
 
-All three outcomes are possible, so the verdict is **UNDECIDED**. The recorded lead of 5 ms
-plays no part in the decision.
+All three outcomes are possible, so the verdict is **UNDECIDED** despite the recorded lead.
 
 ### Change just the sync
 
@@ -70,21 +69,20 @@ along any connected path. The path with the smallest total weight gives the stro
 
 ### Finding a path or a contradiction
 
-Bellman–Ford handles negative weights. Starting with distance zero at the source, the solver
-scans all arrows repeatedly. Whenever an arrow from x offers a shorter route to y, it records
-the new distance `d(x) + weight` and remembers that arrow. Tracing these arrows backwards
-recovers the chain in reverse order.
+Bellman–Ford sets the source distance to zero. Every other point starts unreached.
+Scan the arrows repeatedly, skipping those from unreached points. An arrow from x to y
+offers `d(x) + weight` at y. Always take the first offer, then only shorter ones.
+Record each accepted distance and arrow. Trace the arrows back to recover the chain.
 
 A path that returns to its start cancels every quantity. A **negative cycle** would prove that
 zero is at most a negative number. In [contradiction.json](examples/contradiction.json),
 the right clock gives R ≤ 2, the sync gives L − R ≤ −10 and the left clock gives −L ≤ 2.
 Adding them gives 0 ≤ −6. These measurements alone prove **INCONSISTENT**.
 
-Without a negative cycle, removing loops cannot increase a path's weight. A shortest route
-therefore needs at most n − 1 arrows for n points. Each scan covers at least one more arrow
-along such a route. If a distance can still improve after n − 1 scans, following predecessors
-leads into a negative cycle. Every clock connects both ways to ZERO and every event to a clock,
-so any conflict is reachable. The solver need only find one.
+Without negative cycles, removing loops never increases weight. A shortest route needs
+at most n − 1 arrows for n points. Each scan covers at least one more arrow on that route.
+If a distance can still improve after n − 1 scans, tracing back leads into a negative cycle.
+Every event connects both ways to a clock and every clock to ZERO, so any conflict is reachable.
 
 ### Why the distances themselves are evidence
 
@@ -132,21 +130,26 @@ raising the lower bound to 2 leaves the chain sum at −1, so verification retur
 
 ### Finding the sync threshold
 
-`threshold` replaces one sync by [−k, k]. Increasing k only adds scenarios. A binary search
-finds the first consistent limit m. Below m a contradiction proves no winner. A second search
-can find the first loss of a proven win. At k = 2 × 10¹², twice the correction limit, the
-sync restricts nothing.
+`threshold` replaces one sync by [−k, k]. Increasing k only adds scenarios, so binary searches
+find the first consistent limit m (`smallest_consistent_k`) and the last proven win, if any.
+At K = 2 × 10¹² the sync restricts nothing.
 
-For the photo finish, m is 0. The certificate at 2 and the tie at 3 establish **AT_MOST**.
-The application checks the counterexample at the next limit, a scenario at m and, if m is positive,
-a conflict at m − 1. A win at the widest limit gives **ALWAYS**, a conflict there gives
-**INCONSISTENT**, and no proven win at m gives **NEVER**. Use `verify --assume` with the certificate's
-own limit to check it against the original file.
+Run `verify --assume ID=limit` on the original race with the chosen sync ID.
+Check `certificate` at `certificate_k` (k for **AT_MOST**, m for **NEVER**, K for
+**ALWAYS** or **INCONSISTENT**) and, for m > 0, `conflict_below` at m − 1.
+Check scenarios by substitution into every measurement. Use m for `smallest_consistent_scenario`
+and k + 1 for `counterexample.scenario`, where the winner must lose or tie.
+The photo finish has m = 0, a win at 2 and a tie at 3. Check the win with
+
+```sh
+PYTHONPATH=src python3 -m finishproof threshold examples/photo_finish.json --sync s1 --json |
+  python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["certificate"]))' |
+  PYTHONPATH=src python3 -m finishproof verify examples/photo_finish.json - --assume s1=2
+```
 
 ## Where the responsibilities sit
 
-Imports may stay within a layer or go inward. The [architecture tests](tests/architecture/test_layers.py)
-follow indirect imports as well.
+The [architecture tests](tests/architecture/test_layers.py) also follow indirect imports.
 
 | Layer | May use inside the project | Responsibility |
 |---|---|---|
@@ -155,16 +158,13 @@ follow indirect imports as well.
 | Application | Domain | Audit, verify, threshold and evidence checks |
 | Domain | Domain | Model, inequalities, solver, verdict, certificates and verifier |
 
-The CLI parses the assumption before opening a file. The adapters check file limits and syntax,
-duplicate keys, values and race rules in that order. The application resolves the sync before
-calling the certificate reader. That small interface lets it control the order without knowing
-how to open a file. The domain does no I/O. Its verifier imports only the model and certificate
-types from the product. It derives inequalities and verdicts separately from the solver side.
+The CLI validates arguments before opening files. The adapters check file limits and syntax,
+duplicate keys, values and race rules in order. The application resolves the sync before
+calling the certificate reader. The verifier imports only model and certificate types
+and derives inequalities and verdicts independently.
 
 ## Limits of the model
 
-Drift would require a correction that varies with time. Probabilities would require a distribution
-over scenarios. Separate starts change the question to elapsed time, and two queried events cannot
-describe a whole ranking. Closed, bounded intervals in whole milliseconds let the certificate show
-actual extremes. An open or unbounded interval could lack an attainable endpoint. A proof establishes
-what follows from the supplied data. It carries no signature or evidence of honest measurement.
+Drift needs varying corrections. Probabilities need a distribution. Separate starts require
+elapsed times. One query covers only two events. Closed, bounded integer intervals guarantee
+attainable extremes. A proof carries no signature or evidence of honest measurement.

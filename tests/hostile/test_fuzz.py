@@ -47,14 +47,14 @@ def damaged(document: Document, rng: Random, index: int) -> bytes:
 
 
 @pytest.mark.parametrize(
-    ("target", "seed"),
+    ("target", "seed", "exits"),
     [
-        pytest.param("text", 103, id="M-22"),
-        pytest.param("race", 107, id="M-23"),
-        pytest.param("certificate", 109, id="M-24"),
+        pytest.param("text", 103, (0, 2, 3), id="M-22"),
+        pytest.param("race", 107, (0, 2, 3), id="M-23"),
+        pytest.param("certificate", 109, (0, 2, 4), id="M-24"),
     ],
 )
-def test_fuzz_never_crashes(target: str, seed: int) -> None:
+def test_fuzz_never_crashes(target: str, seed: int, exits: tuple[int, ...]) -> None:
     rng = Random(seed)
     conflict = ROOT / "tests" / "adapters" / "contradiction.certificate.json"
     for index in range(240):
@@ -62,7 +62,6 @@ def test_fuzz_never_crashes(target: str, seed: int) -> None:
             race, proof = rng.choice([(CALIBRATED, PROOF), (EXAMPLES / "contradiction.json", conflict)])
             data = damaged(json.loads(proof.read_bytes()), rng, index)
             reply = command("verify", race, "-", data=data)
-            assert reply.code in (0, 2, 4), index
         else:
             if target == "text":
                 data = random_text(rng)
@@ -72,7 +71,7 @@ def test_fuzz_never_crashes(target: str, seed: int) -> None:
                 reply = command("threshold", "-", "--sync", "s0", data=data)
             else:
                 reply = command("audit", "-", data=data)
-            assert reply.code in (0, 2, 3), index
+        assert reply.code in exits, index
         if reply.code == 2:
             reply.error()
         else:
