@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 import stat
-import sys
 import tempfile
 from collections.abc import Sequence
 from contextlib import suppress
@@ -27,7 +26,8 @@ from finishproof.adapters.json_values import (
     word,
 )
 from finishproof.adapters.race_json import read_race
-from finishproof.adapters.strict_json import STANDARD_INPUT, FileName, JsonValue, parse_json, read_input
+from finishproof.adapters.streams import FileName
+from finishproof.adapters.strict_json import JsonValue, parse_json, read_input
 from finishproof.domain.certificate import (
     Certificate,
     Chains,
@@ -60,16 +60,16 @@ _STEP_FIELDS = ("kind", "id", "side")
 # Writing
 
 
-def write_certificate(name: str, race_name: str, certificate: Certificate) -> None:
+def write_certificate(name: str, source: os.stat_result | None, certificate: Certificate) -> None:
     """Replace the target only after a complete certificate has been written and closed."""
     data = certificate_to_json(certificate).encode("ascii")
     try:
-        _check_target(name, race_name)
         directory = os.path.realpath(os.path.dirname(name) or ".", strict=True)
         temporary = tempfile.NamedTemporaryFile(dir=directory, delete=False)
         try:
             with temporary:
                 temporary.write(data)
+            _check_target(name, source)
             os.replace(temporary.name, name)
         except BaseException:
             with suppress(OSError):
@@ -81,14 +81,12 @@ def write_certificate(name: str, race_name: str, certificate: Certificate) -> No
         raise InputError(ErrorCode.IO, name, "cannot write the certificate") from None
 
 
-def _check_target(name: str, race_name: str) -> None:
+def _check_target(name: str, source: os.stat_result | None) -> None:
     try:
         target = os.stat(name)
     except FileNotFoundError:
         return
-    # Compare file identities so links, alternate spellings and redirected stdin count too.
-    source = os.fstat(sys.stdin.fileno()) if race_name == STANDARD_INPUT else os.stat(race_name)
-    if os.path.samestat(target, source):
+    if source is not None and os.path.samestat(target, source):
         raise InputError(ErrorCode.IO, name, "cannot replace the race file")
     if not stat.S_ISREG(target.st_mode):
         raise InputError(ErrorCode.IO, name, "expected a regular file")

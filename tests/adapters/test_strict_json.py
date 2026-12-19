@@ -61,6 +61,12 @@ def test_buffered_standard_input_does_not_read_ahead_past_the_extra_byte() -> No
         assert raw.tell() == 101
 
 
+def test_standard_input_keeps_bytes_already_in_the_read_buffer() -> None:
+    with io.BufferedReader(io.BytesIO(b"x[1]")) as stream:
+        assert stream.read(1) == b"x"
+        assert read_input("-", 100, stdin=stream) == b"[1]"
+
+
 @pytest.mark.parametrize("size", [99, 100, 101, 1000])
 def test_short_reads_stop_only_at_eof_or_one_byte_beyond_the_limit(size: int) -> None:
     class ShortReads(io.RawIOBase):
@@ -367,6 +373,16 @@ def test_text_that_is_not_json_is_refused_at_its_line_and_column(text: str, colu
 def test_a_line_and_column_count_line_feeds_and_characters() -> None:
     assert refusal('{\n  "\u00e9\u00e9": tru\n}') == ("E_JSON", Position(2, 9))
     assert refusal("{\r\n  1}") == ("E_JSON", Position(2, 3))
+
+
+@pytest.mark.parametrize("end", ["\r", "\n", "\r\n"], ids=["CR", "LF", "CRLF"])
+def test_each_line_ending_starts_a_new_line_for_json_and_depth_errors(end: str) -> None:
+    assert refusal(f'{{{end}  "\u00e9": ?}}') == ("E_JSON", Position(2, 8))
+    assert refusal("[" * 8 + end + "  [") == ("E_DEPTH", Position(2, 3))
+
+
+def test_mixed_line_endings_count_once_each_even_at_the_end_of_input() -> None:
+    assert refusal("[\r\n \n \r\r\n\r") == ("E_JSON", Position(6, 1))
 
 
 # Stage 2: repeated keys

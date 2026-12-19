@@ -8,6 +8,7 @@ checked here.
 
 from __future__ import annotations
 
+import os
 from typing import BinaryIO
 
 from finishproof.adapters.input_error import ErrorCode, InputError, JsonPath
@@ -20,7 +21,8 @@ from finishproof.adapters.json_values import (
     json_object,
     string,
 )
-from finishproof.adapters.strict_json import FileName, JsonValue, parse_json, read_input
+from finishproof.adapters.streams import FileName, read_source
+from finishproof.adapters.strict_json import JsonValue, parse_json
 from finishproof.domain.model import Clock, Interval, Observation, Query, Race, RaceRule, RaceRuleError, Sync
 
 RACE_FILE_LIMIT = 65_536
@@ -45,7 +47,15 @@ _CODES = {
 
 def read_race(name: FileName, stdin: BinaryIO | None = None) -> Race:
     """The race in the file, or in standard input when the name is "-"; InputError for the first fault."""
-    return race_from_bytes(read_input(name, RACE_FILE_LIMIT, stdin), name)
+    race, _ = read_race_with_identity(name, stdin)
+    return race
+
+
+def read_race_with_identity(
+    name: FileName, stdin: BinaryIO | None = None
+) -> tuple[Race, os.stat_result | None]:
+    data, identity = read_source(name, RACE_FILE_LIMIT, stdin)
+    return race_from_bytes(data, name), identity
 
 
 def race_from_bytes(data: bytes, name: FileName) -> Race:

@@ -10,17 +10,15 @@ numbers before anyone can look at how they were written, and descends once for e
 
 from __future__ import annotations
 
-import io
 import os
 import re
-import sys
 from dataclasses import dataclass
 from typing import BinaryIO, Union
 
 from finishproof.adapters.input_error import ErrorCode, InputError, JsonPath, Position
+from finishproof.adapters.streams import FileName, read_source
 
 DEEPEST_NESTING = 8
-STANDARD_INPUT = "-"
 
 _BYTE_ORDER_MARK = b"\xef\xbb\xbf"
 _JSON_WHITESPACE = " \t\n\r"
@@ -54,55 +52,11 @@ JsonValue = Union[dict[str, "JsonValue"], list["JsonValue"], str, JsonNumber, in
 
 # Reading
 
-FileName = str | os.PathLike[str]
-
-
 def read_input(name: FileName, limit: int, stdin: BinaryIO | None = None) -> bytes:
     """At most limit + 1 bytes of the file, or of standard input when the name is "-". E_IO if it cannot be
     read; the size itself is judged by parse_json."""
-    name = os.fspath(name)
-    try:
-        if name == STANDARD_INPUT:
-            stream = stdin if stdin is not None else getattr(sys.stdin, "buffer", None)
-            if stream is None:
-                raise OSError("standard input is not available")
-            return _read_stream(stream, limit)
-        with open(name, "rb", buffering=0, opener=_open_nonblocking) as source:
-            # Opening must not wait for a missing writer. Reads must wait between writes.
-            if hasattr(os, "O_NONBLOCK"):
-                os.set_blocking(source.fileno(), True)
-            return _read_stream(source, limit)
-    except (OSError, ValueError) as error:
-        raise InputError(ErrorCode.IO, name, _why_not_opened(error)) from None
-
-
-def _open_nonblocking(name: str, flags: int) -> int:
-    return os.open(name, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0))
-
-
-def _read_stream(stream: BinaryIO, limit: int) -> bytes:
-    # BufferedReader.read may fetch another whole buffer just to get the last byte.
-    read = stream.read1 if isinstance(stream, io.BufferedReader) else stream.read
-    data = bytearray()
-    while len(data) <= limit:
-        chunk = read(limit + 1 - len(data))
-        if chunk is None:
-            raise BlockingIOError
-        if not chunk:
-            break
-        data.extend(chunk)
-    return bytes(data)
-
-
-def _why_not_opened(error: Exception) -> str:
-    # Messages of the system may be translated and are not ASCII everywhere, so they are not passed on.
-    if isinstance(error, FileNotFoundError):
-        return "no such file"
-    if isinstance(error, IsADirectoryError):
-        return "is a directory"
-    if isinstance(error, PermissionError):
-        return "permission denied"
-    return "cannot be read"
+    data, _ = read_source(name, limit, stdin)
+    return data
 
 
 # Stages 1 and 2
@@ -154,8 +108,8 @@ def _check_nesting(text: str) -> None:
 
 
 def position(text: str, offset: int) -> Position:
-    line_start = text.rfind("\n", 0, offset) + 1
-    return Position(text.count("\n", 0, offset) + 1, offset - line_start + 1)
+    prefix = text[:offset].replace("\r\n", "\n").replace("\r", "\n")
+    return Position(prefix.count("\n") + 1, len(prefix) - prefix.rfind("\n"))
 
 
 class _Parser:

@@ -3,23 +3,20 @@
 from __future__ import annotations
 
 import argparse
-import errno
-import os
 import sys
 from collections.abc import Sequence
-from contextlib import suppress
-from typing import NoReturn, TextIO
+from typing import NoReturn
 
 from finishproof import __version__
 from finishproof.adapters import json_report, text_report
-from finishproof.adapters.certificate_json import read_verification_inputs, write_certificate
+from finishproof.adapters.certificate_json import read_certificate, write_certificate
 from finishproof.adapters.input_error import ErrorCode, InputError, escaped
-from finishproof.adapters.race_json import read_race
-from finishproof.adapters.strict_json import STANDARD_INPUT
+from finishproof.adapters.race_json import read_race_with_identity
+from finishproof.adapters.streams import STANDARD_INPUT, write_output
 from finishproof.application.assumption import Assumption
 from finishproof.application.audit import InternalError, audit
 from finishproof.application.threshold import threshold
-from finishproof.application.verify import verify
+from finishproof.application.verify import verify_from
 from finishproof.domain.model import LARGEST_K, UnknownSyncError, Verdict
 from finishproof.domain.threshold import ThresholdResult
 
@@ -120,7 +117,7 @@ def _arguments(argv: Sequence[str]) -> argparse.Namespace:
     if command == "threshold":
         parser.add_argument("--sync", required=True, action="append")
     else:
-        parser.add_argument("--assume", action="append", type=_assumption)
+        parser.add_argument("--assume", action="append", type=_assumption if command == "audit" else str)
     if command == "audit":
         parser.add_argument("--proof", action="append")
     elif command == "verify":
@@ -141,13 +138,13 @@ def _arguments(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def _answer(args: argparse.Namespace) -> tuple[str, int]:
+    race, identity = read_race_with_identity(args.race)
     if args.command == "verify":
-        race, certificate = read_verification_inputs(args.race, args.certificate)
-        checked = verify(race, certificate, args.assume)
+        assumption = _assumption(args.assume) if args.assume is not None else None
+        checked = verify_from(race, lambda: read_certificate(args.certificate), assumption)
         text = json_report.verify(checked) if args.json else text_report.verify(checked)
         return text, 0 if checked.verified else 4
 
-    race = read_race(args.race)
     if args.command == "threshold":
         limit = threshold(race, args.sync)
         text = json_report.threshold(limit) if args.json else text_report.threshold(limit)
@@ -156,7 +153,7 @@ def _answer(args: argparse.Namespace) -> tuple[str, int]:
     result = audit(race, args.assume)
     text = json_report.audit(result) if args.json else text_report.audit(result, race)
     if args.proof is not None:
-        write_certificate(args.proof, args.race, result.certificate)
+        write_certificate(args.proof, identity, result.certificate)
     return text, 3 if result.verdict is Verdict.INCONSISTENT else 0
 
 
@@ -175,49 +172,21 @@ def _command(arguments: list[str]) -> tuple[str, int]:
         raise InputError(ErrorCode.REFERENCE, option, str(error)) from None
 
 
-def _write(stream: TextIO | None, text: str) -> bool:
-    """Only a reader going away makes an incomplete write acceptable."""
-    if stream is None:
-        return False
-    line = text + "\n"
-    try:
-        # A redirected stream may have a non-ASCII console encoding.
-        if hasattr(stream, "buffer"):
-            written = stream.buffer.write(line.encode("ascii"))
-        else:
-            written = stream.write(line)
-        stream.flush()
-        return written == len(line)
-    except (OSError, ValueError) as error:
-        # A second failed flush at interpreter shutdown would override the command's exit code.
-        if stream is sys.__stdout__ or stream is sys.__stderr__:
-            with suppress(OSError, ValueError), open(os.devnull, "wb") as sink:
-                os.dup2(sink.fileno(), stream.fileno())
-        return _reader_went_away(error)
-
-
-def _reader_went_away(error: Exception) -> bool:
-    if isinstance(error, BrokenPipeError):
-        return True
-    # Windows reports a pipe that lost its reader as an invalid argument.
-    return sys.platform == "win32" and isinstance(error, OSError) and error.errno == errno.EINVAL
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         arguments = list(sys.argv[1:] if argv is None else argv)
         if not arguments:
-            _write(sys.stderr, HELP)
+            write_output(sys.stderr, HELP)
             return 2
         text, code = _command(arguments)
-        if not _write(sys.stdout, text):
+        if not write_output(sys.stdout, text):
             raise InputError(ErrorCode.IO, "standard output", "cannot be written")
         return code
     except UsageError as error:
-        _write(sys.stderr, f"finishproof: {error}")
+        write_output(sys.stderr, f"finishproof: {error}")
         return 2
     except InputError as error:
-        _write(sys.stderr, str(error))
+        write_output(sys.stderr, str(error))
         return 2
     except KeyboardInterrupt:
         return 130
@@ -225,5 +194,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         detail = error.explanation if isinstance(error, InternalError) else type(error).__name__
         if not detail.isascii() or not detail.isprintable():
             detail = ascii(detail)[1:-1]
-        _write(sys.stderr, f"finishproof: internal error: {detail}")
+        write_output(sys.stderr, f"finishproof: internal error: {detail}")
         return 1

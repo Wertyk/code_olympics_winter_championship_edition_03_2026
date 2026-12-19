@@ -47,7 +47,7 @@ class ErrorCode(Enum):
 
 @dataclass(frozen=True, slots=True)
 class Position:
-    """A place in the text: `line` counts line feeds, `column` counts characters; both start at 1."""
+    """A place in the text. CR, LF and CRLF end lines. Lines and character columns start at 1."""
 
     line: int
     column: int
