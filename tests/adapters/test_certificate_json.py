@@ -24,7 +24,6 @@ from finishproof.adapters.certificate_json import (
     certificate_from_json,
     certificate_to_json,
     read_certificate,
-    read_verification_inputs,
 )
 from finishproof.adapters.input_error import ErrorCode, InputError, JsonPath, Position
 from finishproof.application.audit import audit
@@ -34,7 +33,6 @@ from finishproof.domain.model import Interval, MeasurementKind, Query, Scenario,
 from ..domain.races import photo_finish
 from ..evidence import assert_evidence
 from ..strategies import RaceFile, race_files, race_from_file
-from .test_race_json import section_3
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -311,29 +309,6 @@ def test_bad_certificate_encoding_is_refused_at_the_file_name(prefix: bytes) -> 
 
 def test_a_raw_surrogate_in_certificate_text_is_an_encoding_error() -> None:
     assert refusal(expected_text(PROVEN).replace("o2", "\ud800"))[0] == "E_ENCODING"
-
-
-def test_verification_checks_the_last_race_rule_before_reading_the_certificate(tmp_path: Path) -> None:
-    document = section_3()
-    document["query"] = ["A", "A"]
-    path = tmp_path / "race.json"
-    path.write_text(json.dumps(document), encoding="ascii")
-    stream = io.BytesIO(b"bad certificate")
-    with pytest.raises(InputError) as caught:
-        read_verification_inputs(path, "-", stdin=stream)
-    assert (caught.value.code, caught.value.location) == (ErrorCode.QUERY, ("query", 1))
-    assert stream.tell() == 0
-    with pytest.raises(InputError) as caught:
-        read_verification_inputs(path, tmp_path / "missing.json")
-    assert (caught.value.code, caught.value.location) == (ErrorCode.QUERY, ("query", 1))
-
-
-def test_verification_reads_both_inputs_when_the_race_is_valid() -> None:
-    document = section_3()
-    document["sync"][0]["range"] = [-2, 2]
-    stream = io.BytesIO(json.dumps(document).encode("ascii"))
-    inputs = read_verification_inputs("-", HERE / PROVEN, stdin=stream)
-    assert inputs == (photo_finish(-2, 2), PHOTO_FINISH_K2)
 
 
 def test_a_time_of_10000000000001_is_out_of_range_at_the_event() -> None:

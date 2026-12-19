@@ -19,6 +19,7 @@ from finishproof.adapters.json_values import (
     integer,
     json_list,
     json_object,
+    read_query,
     string,
 )
 from finishproof.adapters.streams import FileName, read_source
@@ -74,7 +75,7 @@ def race_from_document(document: JsonValue) -> Race:
         _observation(value, ("observations", index)) for index, value in _items(top, "observations")
     )
     syncs = tuple(_sync(value, ("sync", index)) for index, value in _items(top, "sync"))
-    return _race(clocks, observations, syncs, _query(top["query"]))
+    return _race(clocks, observations, syncs, read_query(top["query"]))
 
 
 # Stage 3
@@ -121,11 +122,6 @@ def _sync(value: JsonValue, location: JsonPath) -> Sync:
 def _interval(value: JsonValue, location: JsonPath) -> Interval:
     lo, hi = json_list(value, location, length=2)
     return Interval(_number(lo, (*location, 0)), _number(hi, (*location, 1)))
-
-
-def _query(value: JsonValue) -> Query:
-    first, second = json_list(value, ("query",), length=2)
-    return Query(identifier(first, ("query", 0)), identifier(second, ("query", 1)))
 
 
 def _number(value: JsonValue, location: JsonPath) -> int:

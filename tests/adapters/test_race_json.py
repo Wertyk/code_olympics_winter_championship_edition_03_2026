@@ -167,6 +167,13 @@ def test_the_order_of_the_fields_in_the_file_does_not_matter() -> None:
     assert race_from_bytes(encoded(reordered), NAME) == photo_finish()
 
 
+def test_the_first_unknown_field_in_sorted_order_is_reported_in_either_key_order() -> None:
+    for fields in ({"zone": 1, "drift": 2}, {"drift": 2, "zone": 1}):
+        document = section_3()
+        document["clocks"][0].update(fields)
+        assert refusal(encoded(document)) == ("E_FIELD", ("clocks", 0, "drift"))
+
+
 def test_a_value_written_with_escapes_is_the_same_value() -> None:
     assert race_from_bytes(replaced('"unit": "ms"', '"unit": "\\u006d\\u0073"'), NAME) == photo_finish()
 

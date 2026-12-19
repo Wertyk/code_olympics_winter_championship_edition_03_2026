@@ -12,6 +12,7 @@ from typing import TypeVar
 
 from finishproof.adapters.input_error import ErrorCode, InputError, JsonPath
 from finishproof.adapters.strict_json import JsonNumber, JsonValue
+from finishproof.domain.model import Query
 
 VERSION = 1
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -37,7 +38,7 @@ def fields(value: JsonValue, location: JsonPath, names: tuple[str, ...]) -> dict
     found = json_object(value, location)
     for name in names:
         member(found, name, location)
-    for name in found:
+    for name in sorted(found):
         if name not in names:
             raise InputError(ErrorCode.FIELD, (*location, name), "unknown field")
     return found
@@ -90,6 +91,11 @@ def identifier(value: JsonValue, location: JsonPath) -> str:
             "and starts with a letter or digit",
         )
     return text
+
+
+def read_query(value: JsonValue) -> Query:
+    first, second = json_list(value, ("query",), length=2)
+    return Query(identifier(first, ("query", 0)), identifier(second, ("query", 1)))
 
 
 def word(value: JsonValue, location: JsonPath, words: type[_Word]) -> _Word:

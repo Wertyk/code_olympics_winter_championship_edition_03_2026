@@ -23,9 +23,9 @@ from finishproof.adapters.json_values import (
     json_list,
     json_object,
     member,
+    read_query,
     word,
 )
-from finishproof.adapters.race_json import read_race
 from finishproof.adapters.streams import FileName
 from finishproof.adapters.strict_json import JsonValue, parse_json, read_input
 from finishproof.domain.certificate import (
@@ -38,8 +38,6 @@ from finishproof.domain.certificate import (
 from finishproof.domain.model import (
     Interval,
     MeasurementKind,
-    Query,
-    Race,
     Scenario,
     Side,
     Step,
@@ -132,14 +130,6 @@ def scenario_document(scenario: Scenario) -> dict[str, dict[str, int]]:
 # Reading
 
 
-def read_verification_inputs(
-    race_name: FileName, certificate_name: FileName, stdin: BinaryIO | None = None
-) -> tuple[Race, Certificate]:
-    """Finish all four stages for the race before opening the certificate."""
-    race = read_race(race_name, stdin)
-    return race, read_certificate(certificate_name, stdin)
-
-
 def read_certificate(name: FileName, stdin: BinaryIO | None = None) -> Certificate:
     """The certificate in the file, or in standard input when the name is "-"."""
     return certificate_from_bytes(read_input(name, CERTIFICATE_FILE_LIMIT, stdin), name)
@@ -168,10 +158,10 @@ def certificate_from_document(document: JsonValue) -> Certificate:
     verdict = word(member(top, "verdict", ()), ("verdict",), Verdict)
     if verdict is Verdict.INCONSISTENT:
         fields(top, (), _CONFLICT_FIELDS)
-        return ConflictCertificate(_query(top["query"]), _steps(top["conflict"], ("conflict",)))
+        return ConflictCertificate(read_query(top["query"]), _steps(top["conflict"], ("conflict",)))
     fields(top, (), _PROVEN_FIELDS)
     return ProvenCertificate(
-        query=_query(top["query"]),
+        query=read_query(top["query"]),
         verdict=verdict,
         gap=_gap(top["gap"]),
         chains=_chains(top["chains"]),
@@ -181,11 +171,6 @@ def certificate_from_document(document: JsonValue) -> Certificate:
 
 def _number(value: JsonValue, location: JsonPath) -> int:
     return integer(value, location, LARGEST_CERTIFICATE_NUMBER)
-
-
-def _query(value: JsonValue) -> Query:
-    first, second = json_list(value, ("query",), length=2)
-    return Query(identifier(first, ("query", 0)), identifier(second, ("query", 1)))
 
 
 def _gap(value: JsonValue) -> Interval:

@@ -14,27 +14,16 @@ from hypothesis import strategies as st
 
 from finishproof.domain import solver
 from finishproof.domain.constraints import edges_of, time_of
-from finishproof.domain.model import Clock, Interval, Observation, Query, Race, Sync
+from finishproof.domain.model import Race
 from finishproof.domain.solver import Conflict, Solution, solve
 
 from ..evidence import assert_reaches
+from ..strategies import race_from_file
 from .brute_force import enumerate_race
 from .test_brute_force import photo_finish
 
 # Same cases on every run, and no example database left behind.
 REPRODUCIBLE = settings(derandomize=True, database=None, deadline=None, max_examples=500)
-
-
-def as_race(race_file: dict[str, Any]) -> Race:
-    return Race(
-        tuple(Clock(one["id"], Interval(*one["correction"])) for one in race_file["clocks"]),
-        tuple(
-            Observation(one["id"], one["event"], one["clock"], one["reading"], one["error"])
-            for one in race_file["observations"]
-        ),
-        tuple(Sync(one["id"], one["from"], one["to"], Interval(*one["range"])) for one in race_file["sync"]),
-        Query(*race_file["query"]),
-    )
 
 
 @st.composite
@@ -85,7 +74,7 @@ def assert_bounds(race: Race, lower: int, upper: int) -> Solution:
 @given(race_files())
 def test_solver_and_oracle_agree_on_contradiction_bounds_and_tie(race_file: dict[str, Any]) -> None:
     answer = enumerate_race(race_file)
-    race = as_race(race_file)
+    race = race_from_file(race_file)
     if not answer.consistent:
         assert isinstance(solve(race), Conflict)
         return
@@ -100,7 +89,7 @@ def test_solver_and_oracle_agree_on_contradiction_bounds_and_tie(race_file: dict
 @example(photo_finish(-2, 2, ("B", "A")))
 def test_two_extra_edges_find_witnesses_exactly_for_the_enumerated_gaps(race_file: dict[str, Any]) -> None:
     answer = enumerate_race(race_file)
-    race = as_race(race_file)
+    race = race_from_file(race_file)
     position = {node: i for i, node in enumerate(solver._nodes(race))}
     arcs = [(position[e.start], position[e.end], e.weight) for e in edges_of(race)]
     a, b = position[time_of(race.query.first)], position[time_of(race.query.second)]
