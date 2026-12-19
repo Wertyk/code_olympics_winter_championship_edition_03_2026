@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "unit": "ms",
+  "clocks": [
+    {"id": "track", "correction": [-50, 50]}
+  ],
+  "observations": [
+    {"id": "o1", "event": "A", "clock": "track", "reading": 10000, "error": 1},
+    {"id": "o2", "event": "B", "clock": "track", "reading": 10005, "error": 1}
+  ],
+  "sync": [],
+  "query": ["A", "B"]
+}

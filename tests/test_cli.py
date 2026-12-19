@@ -1,0 +1,515 @@
+"""The public commands from a different working directory, with the examples of sections 6 and 7."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples"
+PHOTO = EXAMPLES / "photo_finish.json"
+CALIBRATED = EXAMPLES / "calibrated.json"
+TAMPERED = EXAMPLES / "tampered_proof.json"
+COMMAND = [sys.executable, "-m", "finishproof"]
+ENV = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONIOENCODING": "ascii"}
+K = 2_000_000_000_000
+Document = dict[str, Any]
+
+AUDIT_FIELDS = ["verdict", "a", "b", "gap", "possible", "recorded_lead", "assume", "certificate"]
+VERIFY_FIELDS = ["result", "verdict", "reason", "detail", "assume"]
+THRESHOLD_FIELDS = [
+    "sync", "result", "winner", "k", "smallest_consistent_k", "certificate_k",
+    "certificate", "counterexample", "conflict_below",
+]
+
+
+def run(
+    cwd: Path, *args: str | Path, code: int = 0, data: bytes = b"", command: list[str] = COMMAND
+) -> str:
+    completed = subprocess.run(
+        [*command, *args], cwd=cwd, env=ENV, input=data, capture_output=True, timeout=15
+    )
+    out, err = completed.stdout.decode("ascii"), completed.stderr.decode("ascii")
+    assert "Traceback" not in out + err
+    assert completed.returncode == code, (out, err)
+    if code in (1, 2):
+        assert out == ""
+        assert err.strip()
+        return err
+    assert err == ""
+    assert out.strip()
+    if "--json" not in args:
+        assert all(len(line) <= 80 for line in out.splitlines())
+    return out
+
+
+def document(cwd: Path, *args: str | Path, code: int = 0, data: bytes = b"") -> Document:
+    def unique(pairs: list[tuple[str, Any]]) -> Document:
+        assert len(dict(pairs)) == len(pairs)
+        return dict(pairs)
+
+    text = run(cwd, *args, "--json", code=code, data=data)
+    answer = json.loads(text, object_pairs_hook=unique)
+    fields = {"audit": AUDIT_FIELDS, "verify": VERIFY_FIELDS, "threshold": THRESHOLD_FIELDS}
+    assert list(answer) == fields[args[0]]
+    return answer
+
+
+def example(path: Path) -> Document:
+    return json.loads(path.read_bytes())
+
+
+def encoded(value: Document) -> bytes:
+    return json.dumps(value).encode("ascii")
+
+
+def test_version_is_available_without_a_race(tmp_path: Path) -> None:
+    assert re.search(r"\b\d+\.\d+\.\d+\b", run(tmp_path, "--version"))
+
+
+@pytest.mark.parametrize(
+    ("name", "verdict", "gap", "possible", "lead"),
+    [
+        ("photo_finish", "UNDECIDED", [-1, 11], ["A", "TIE", "B"], 5),
+        ("calibrated", "A_PROVEN", [1, 9], ["A"], 5),
+        ("one_clock", "A_PROVEN", [3, 7], ["A"], 5),
+        ("exact_tie", "TIE_PROVEN", [0, 0], ["TIE"], 0),
+        ("shared_flash", "A_PROVEN", [1, 5], ["A"], 5),
+        ("contradiction", "INCONSISTENT", None, [], 5),
+    ],
+)
+def test_audit_reports_the_worked_gap_and_writes_a_verifiable_certificate(
+    tmp_path: Path, name: str, verdict: str, gap: list[int] | None, possible: list[str], lead: int
+) -> None:
+    race = EXAMPLES / f"{name}.json"
+    proof = tmp_path / "answer.json"
+    proof.write_bytes(b"old contents")
+    code = 3 if verdict == "INCONSISTENT" else 0
+    answer = document(tmp_path, "audit", race, "--proof", proof.name, code=code)
+    assert (answer["a"], answer["b"], answer["verdict"]) == ("A", "B", verdict)
+    assert (answer["gap"], answer["possible"], answer["recorded_lead"]) == (gap, possible, lead)
+    assert answer["assume"] is None
+    certificate = example(proof)
+    assert answer["certificate"] == certificate
+    assert certificate["verdict"] == verdict
+    assert certificate.get("gap") == gap
+    assert document(tmp_path, "verify", race, proof) == {
+        "result": "VERIFIED", "verdict": verdict, "reason": None, "detail": None, "assume": None,
+    }
+    text = run(tmp_path, "verify", race, proof)
+    assert "VERIFIED" in text and verdict in text
+    assert ("conflict" if gap is None else "chain") in text.lower()
+
+
+def test_only_the_lower_bound_of_the_tampered_proof_was_changed(tmp_path: Path) -> None:
+    answer = document(tmp_path, "verify", CALIBRATED, TAMPERED, code=4)
+    assert answer["result"] == "REJECTED" and answer["verdict"] == "A_PROVEN"
+    assert answer["reason"] == "R_CHAIN_WEIGHT" and answer["assume"] is None
+    text = run(tmp_path, "verify", CALIBRATED, TAMPERED, code=4)
+    assert "REJECTED" in text and "R_CHAIN_WEIGHT" in text
+    for detail in (text, answer["detail"]):
+        assert "-1" in detail and "-2" in detail
+    restored = example(TAMPERED)
+    assert restored["gap"] == [2, 9]
+    restored["gap"][0] = 1
+    assert document(tmp_path, "verify", CALIBRATED, "-", data=encoded(restored))["result"] == "VERIFIED"
+
+
+@pytest.mark.parametrize(
+    ("k", "verdict", "gap", "possible"),
+    [
+        (4, "UNDECIDED", [-1, 11], ["A", "TIE", "B"]),
+        (3, "A_OR_TIE", [0, 10], ["A", "TIE"]),
+        (2, "A_PROVEN", [1, 9], ["A"]),
+        (1, "A_PROVEN", [2, 8], ["A"]),
+        (0, "A_PROVEN", [3, 7], ["A"]),
+        (K, "UNDECIDED", [-1, 11], ["A", "TIE", "B"]),
+    ],
+)
+def test_audit_and_verify_use_the_stated_assumption(
+    tmp_path: Path, k: int, verdict: str, gap: list[int], possible: list[str]
+) -> None:
+    option = ("--assume", f"s1={k}")
+    answer = document(tmp_path, "audit", "-", *option, data=PHOTO.read_bytes())
+    assert (answer["verdict"], answer["gap"], answer["possible"]) == (verdict, gap, possible)
+    assert answer["recorded_lead"] == 5
+    assert answer["assume"] == {"sync": "s1", "k": k}
+    assert list(answer["assume"]) == ["sync", "k"]
+    checked = document(tmp_path, "verify", PHOTO, "-", *option, data=encoded(answer["certificate"]))
+    assert checked["assume"] == answer["assume"] and checked["result"] == "VERIFIED"
+
+
+@pytest.mark.parametrize(
+    ("k", "verdict", "gap", "possible"),
+    [(3, "B_OR_TIE", [-10, 0], ["TIE", "B"]), (2, "B_PROVEN", [-9, -1], ["B"])],
+)
+def test_reversing_the_query_reverses_the_gap_and_recorded_lead(
+    tmp_path: Path, k: int, verdict: str, gap: list[int], possible: list[str]
+) -> None:
+    race = example(PHOTO)
+    race["query"] = ["B", "A"]
+    answer = document(tmp_path, "audit", "-", "--assume", f"s1={k}", data=encoded(race))
+    assert (answer["a"], answer["b"], answer["recorded_lead"]) == ("B", "A", -5)
+    assert (answer["verdict"], answer["gap"], answer["possible"]) == (verdict, gap, possible)
+
+
+def test_multiple_observations_leave_the_recorded_lead_out_of_the_text(tmp_path: Path) -> None:
+    race = example(EXAMPLES / "one_clock.json")
+    race["clocks"][0]["correction"] = [-3, 3]
+    race["observations"][1]["reading"] = 10003
+    race["observations"].append({**race["observations"][0], "id": "extra", "reading": 10001})
+    answer = document(tmp_path, "audit", "-", data=encoded(race))
+    assert answer["gap"] == [1, 4] and answer["recorded_lead"] is None
+    assert "recorded" not in run(tmp_path, "audit", "-", data=encoded(race)).lower()
+
+
+def test_sync_examples_replace_only_the_range_from_section_three() -> None:
+    race = example(PHOTO)
+    assert race["clocks"] == [{"id": name, "correction": [-2, 2]} for name in ("left", "right")]
+    assert race["observations"] == [
+        {"id": "o1", "event": "A", "clock": "left", "reading": 10000, "error": 1},
+        {"id": "o2", "event": "B", "clock": "right", "reading": 10005, "error": 1},
+    ]
+    assert race["sync"] == [{"id": "s1", "from": "left", "to": "right", "range": [-4, 4]}]
+    race["sync"][0]["range"] = [-2, 2]
+    assert example(CALIBRATED) == race
+    race["sync"][0]["range"] = [10, 12]
+    assert example(EXAMPLES / "contradiction.json") == race
+
+
+def check_threshold_certificates(cwd: Path, race: Path, answer: Document) -> None:
+    def check(certificate: Document, k: int) -> None:
+        assumed = f"{answer['sync']}={k}"
+        result = document(cwd, "verify", race, "-", "--assume", assumed, data=encoded(certificate))
+        assert result["result"] == "VERIFIED"
+        assert result["assume"] == {"sync": answer["sync"], "k": k}
+
+    check(answer["certificate"], answer["certificate_k"])
+    minimum = answer["smallest_consistent_k"]
+    if minimum:
+        assert answer["conflict_below"]["verdict"] == "INCONSISTENT"
+        check(answer["conflict_below"], minimum - 1)
+    else:
+        assert answer["conflict_below"] is None
+
+
+@pytest.mark.parametrize("name", ["photo_finish", "calibrated", "contradiction"])
+def test_threshold_replaces_the_file_range_and_a_tie_is_possible_one_ms_later(
+    tmp_path: Path, name: str
+) -> None:
+    race = EXAMPLES / f"{name}.json"
+    answer = document(tmp_path, "threshold", "-", "--sync", "s1", data=race.read_bytes())
+    assert (answer["sync"], answer["result"], answer["winner"]) == ("s1", "AT_MOST", "A")
+    assert (answer["k"], answer["smallest_consistent_k"], answer["certificate_k"]) == (2, 0, 2)
+    assert answer["certificate"]["gap"] == [1, 9]
+    counter = answer["counterexample"]
+    assert list(counter) == ["k", "gap", "scenario"]
+    assert (counter["k"], counter["gap"]) == (3, 0)
+    assert list(counter["scenario"]) == ["corrections", "times"]
+    times = counter["scenario"]["times"]
+    assert times["A"] == times["B"]
+    check_threshold_certificates(tmp_path, race, answer)
+    text = run(tmp_path, "threshold", race, "--sync", "s1")
+    assert "AT_MOST" in text and "s1" in text
+    assert re.search(r"k\s*=\s*2.*A_PROVEN", text)
+    assert re.search(r"k\s*=\s*3.*tie", text, re.I)
+
+
+def test_threshold_proves_a_win_only_between_the_consistency_and_winning_limits(tmp_path: Path) -> None:
+    race = example(PHOTO)
+    race["clocks"][0]["correction"] = [0, 0]
+    race["clocks"][1]["correction"] = [-6, -3]
+    race["observations"][1]["reading"] = 10007
+    path = tmp_path / "offset.json"
+    path.write_bytes(encoded(race))
+    answer = document(tmp_path, "threshold", path, "--sync", "s1")
+    assert (answer["result"], answer["winner"], answer["k"]) == ("AT_MOST", "A", 4)
+    assert (answer["smallest_consistent_k"], answer["certificate_k"]) == (3, 4)
+    assert (answer["counterexample"]["k"], answer["counterexample"]["gap"]) == (5, 0)
+    check_threshold_certificates(tmp_path, path, answer)
+
+
+@pytest.mark.parametrize(
+    ("result", "winner", "minimum", "certificate_k", "gap", "code"),
+    [
+        ("NEVER", None, 0, 0, [-1, 3], 0),
+        ("ALWAYS", "A", 0, K, [3, 7], 0),
+        ("INCONSISTENT", None, None, K, None, 3),
+    ],
+)
+def test_threshold_without_a_cutoff_explains_the_result_and_supplies_its_evidence(
+    tmp_path: Path, result: str, winner: str | None, minimum: int | None,
+    certificate_k: int, gap: list[int] | None, code: int
+) -> None:
+    race = example(PHOTO)
+    if result == "NEVER":
+        race["observations"][1]["reading"] = 10001
+    elif result == "ALWAYS":
+        race = example(EXAMPLES / "one_clock.json")
+        race["clocks"].append({"id": "unused", "correction": [0, 0]})
+        start = race["clocks"][0]["id"]
+        race["sync"] = [{"id": "s1", "from": start, "to": "unused", "range": [0, 0]}]
+    else:
+        race["sync"].append({**race["sync"][0], "id": "other", "range": [10, 12]})
+    path = tmp_path / "race.json"
+    path.write_bytes(encoded(race))
+    answer = document(tmp_path, "threshold", path, "--sync", "s1", code=code)
+    assert (answer["result"], answer["winner"], answer["k"]) == (result, winner, None)
+    assert (answer["smallest_consistent_k"], answer["certificate_k"]) == (minimum, certificate_k)
+    assert answer["certificate"].get("gap") == gap
+    assert answer["counterexample"] is None
+    check_threshold_certificates(tmp_path, path, answer)
+    text = run(tmp_path, "threshold", path, "--sync", "s1", code=code)
+    assert result in text and "s1" in text and str(certificate_k) in text
+
+
+def test_text_scenarios_satisfy_every_measurement_and_show_opposite_winners(tmp_path: Path) -> None:
+    text = run(tmp_path, "audit", PHOTO)
+    lines = text.splitlines()
+    assert "recorded" in lines[0].lower() and "A" in lines[0] and "5 ms" in lines[0]
+    assert "gap" in lines[1].lower() and "[-1, 11]" in lines[1]
+    assert all(outcome in lines[2] for outcome in ("A wins", "B wins", "tie"))
+    assert lines[-1] == "UNDECIDED"
+    assert re.search(r"B wins\s*\|\s*A wins", text)
+    rows = re.findall(r"^\s*([CT]\([^)]+\))\s+([+-]?\d+)\s*\|\s*([+-]?\d+)$", text, re.M)
+    assert len(rows) == 4
+    for column, gap in [(1, -1), (2, 11)]:
+        scenario = {row[0]: int(row[column]) for row in rows}
+        left, right = scenario["C(left)"], scenario["C(right)"]
+        a, b = scenario["T(A)"], scenario["T(B)"]
+        assert -2 <= left <= 2 and -2 <= right <= 2 and -4 <= right - left <= 4
+        assert abs(a - left - 10000) <= 1 and abs(b - right - 10005) <= 1
+        assert b - a == gap
+
+
+def test_text_proves_the_assumed_lower_bound_with_numbered_steps_and_sum(tmp_path: Path) -> None:
+    text = run(tmp_path, "audit", PHOTO, "--assume", "s1=2", "--proof", "proof")
+    first = text.splitlines()[0]
+    assert "assum" in first.lower() and "s1" in first and "2 ms" in first
+    steps = re.findall(r"^\s*(\d+)\.\s+(\w+) (\w+) (lower|upper).*<= (-?\d+)$", text, re.M)
+    assert steps == [
+        ("1", "observation", "o2", "lower", "-10004"),
+        ("2", "sync", "s1", "lower", "2"),
+        ("3", "observation", "o1", "upper", "10001"),
+    ]
+    assert re.search(r"Sum.*<= -1\b", text)
+    assert text.splitlines()[-1] == "A_PROVEN"
+    verified = run(tmp_path, "verify", "-", "proof", "--assume", "s1=2", data=PHOTO.read_bytes())
+    first = verified.splitlines()[0]
+    assert "assum" in first.lower() and "s1" in first and "2 ms" in first
+    assert "VERIFIED" in verified
+
+
+def test_a_tie_needs_both_chains_and_a_reversed_win_uses_the_upper_chain(tmp_path: Path) -> None:
+    tie = run(tmp_path, "audit", EXAMPLES / "exact_tie.json")
+    assert len(re.findall(r"Sum.*<= 0\b", tie)) == 2
+    assert tie.splitlines()[-1] == "TIE_PROVEN"
+    race = example(CALIBRATED)
+    race["query"] = ["B", "A"]
+    reverse = run(tmp_path, "audit", "-", data=encoded(race))
+    assert re.search(r"Sum.*T\(A\) - T\(B\) <= -1\b", reverse)
+    assert reverse.splitlines()[-1] == "B_PROVEN"
+
+
+def test_contradiction_names_the_three_measurements_and_the_impossible_sum(tmp_path: Path) -> None:
+    text = run(tmp_path, "audit", EXAMPLES / "contradiction.json", code=3)
+    for name in ("clock left", "clock right", "sync s1"):
+        assert name in text
+    assert "at least 10" in text and "0 <= -6" in text
+    assert text.splitlines()[-1] == "INCONSISTENT"
+
+
+@pytest.mark.parametrize("length", [4, 64])
+def test_event_names_and_large_numbers_fit_in_eighty_columns(tmp_path: Path, length: int) -> None:
+    race = example(PHOTO)
+    for index, event in enumerate(["X" * length, "Y" * length]):
+        race["query"][index] = race["observations"][index]["event"] = event
+        race["observations"][index]["reading"] -= 10**12
+        race["observations"][index]["id"] = event
+    race["sync"][0]["id"] = "s" * 64
+    for k in (2, 3, 4, K):
+        option = f"{'s' * 64}={k}"
+        text = run(tmp_path, "audit", "-", "--assume", option, data=encoded(race))
+        first = text.splitlines()[0]
+        assert "assum" in first.lower() and f"{k} ms" in first
+        assert race["sync"][0]["id"] in text
+        if k == 2:
+            steps = [line for line in text.splitlines() if re.match(r"\s*\d+\.", line)]
+            assert len(steps) == 3
+            assert all(re.search(r"<= -?\d+$", line) for line in steps)
+        for event in race["query"]:
+            assert event in text
+        if length == 4:
+            assert "XXXX wins" in text
+            if k == 4:
+                assert "YYYY wins" in text
+        if k == 3:
+            assert re.search(r"tie\s*\|\s*\w+ wins", text, re.I)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (), ("inspect", PHOTO), ("audit",), ("audit", PHOTO, "--js"), ("audit", PHOTO, "extra"),
+        ("audit", PHOTO, "--proof", "-"), ("audit", PHOTO, "--proof"), ("audit", PHOTO, "--sync", "s1"),
+        ("verify", PHOTO), ("verify", "-", "-"), ("verify", PHOTO, TAMPERED, "--proof", "proof"),
+        ("audit", PHOTO, "--assume", "s1=2", "--assume", "s1=3"),
+        ("audit", PHOTO, "--proof", "first", "--proof", "second"),
+        ("threshold", PHOTO), ("threshold", PHOTO, "--sync", "s1", "--assume", "s1=4"),
+        ("--version", "extra"), ("audit", PHOTO, "--unknown-\u2603\noption"),
+    ],
+)
+def test_wrong_arguments_are_errors_with_empty_stdout(tmp_path: Path, args: tuple[str | Path, ...]) -> None:
+    run(tmp_path, *args, code=2)
+
+
+def test_missing_arguments_are_identified_by_name(tmp_path: Path) -> None:
+    assert "certificate" in run(tmp_path, "verify", PHOTO, code=2).lower()
+    assert "--sync" in run(tmp_path, "threshold", PHOTO, code=2)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "s1", "=2", "s1=", "s1=-1", "s1=2.0", "s1=1e2", "s1=2=3", "s1=2_0", "s1=\uff12",
+     "s1=+1", "s1= 2", "s1=2000000000001", pytest.param("s1=" + "9" * 5000, id="huge")],
+)
+def test_assumptions_require_an_id_and_an_in_range_unsigned_integer(tmp_path: Path, value: str) -> None:
+    assert "--assume" in run(tmp_path, "audit", PHOTO, "--assume", value, "--json", code=2)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("audit", PHOTO, "--assume", "other=2"), ("verify", PHOTO, TAMPERED, "--assume", "other=2"),
+     ("threshold", PHOTO, "--sync", "other")],
+)
+def test_an_unknown_sync_is_a_reference_error_at_the_option(
+    tmp_path: Path, args: tuple[str | Path, ...]
+) -> None:
+    error = run(tmp_path, *args, code=2)
+    assert error.startswith(f"error[E_REFERENCE] {args[-2]}:")
+
+
+@pytest.mark.parametrize(
+    ("data", "code"),
+    [(b" ", "E_EMPTY"), (b"[]", "E_TYPE"), (b"{", "E_JSON"), (b"x" * 65537, "E_TOO_LARGE"),
+     (b'{"version":1,"version":1}', "E_DUPLICATE_KEY")],
+)
+def test_invalid_race_precedes_even_an_unreadable_certificate(tmp_path: Path, data: bytes, code: str) -> None:
+    error = run(tmp_path, "verify", "-", "missing", "--json", code=2, data=data)
+    assert error.startswith(f"error[{code}]")
+
+
+def test_verify_checks_the_query_before_opening_the_certificate(tmp_path: Path) -> None:
+    race = example(PHOTO)
+    race["query"] = ["A", "A"]
+    error = run(tmp_path, "verify", "-", "missing", data=encoded(race), code=2)
+    assert error.startswith("error[E_QUERY] $.query")
+
+
+def test_invalid_certificate_is_an_input_error_and_filename_errors_are_escaped(tmp_path: Path) -> None:
+    assert "E_FIELD" in run(tmp_path, "verify", PHOTO, "-", data=b"{}", code=2)
+    error = run(tmp_path, "audit", "\u2603\n" + "x" * 100, code=2)
+    assert "E_IO" in error and "\\u2603\\x0a" in error and "..." in error
+    assert len(error.splitlines()) == 1
+
+
+@pytest.mark.parametrize("target", ["missing/proof.json", "directory"])
+def test_failed_proof_writes_leave_no_verdict_or_temporary_file(tmp_path: Path, target: str) -> None:
+    directory = tmp_path / "directory"
+    directory.mkdir()
+    error = run(tmp_path, "audit", PHOTO, "--json", "--proof", target, code=2)
+    assert "E_IO" in error and target in error
+    assert list(tmp_path.iterdir()) == [directory] and not list(directory.iterdir())
+
+
+@pytest.mark.parametrize("target", ["race", "sub/../race", "hardlink", "symlink"])
+def test_a_proof_cannot_replace_the_race_through_another_name(tmp_path: Path, target: str) -> None:
+    (tmp_path / "sub").mkdir()
+    path = tmp_path / "race"
+    path.write_bytes(PHOTO.read_bytes())
+    if target == "hardlink":
+        (tmp_path / target).hardlink_to(path)
+    if target == "symlink":
+        try:
+            (tmp_path / target).symlink_to(path)
+        except OSError:
+            if os.name == "nt":
+                pytest.skip("creating a symbolic link needs permission on Windows")
+            raise
+    assert "E_IO" in run(tmp_path, "audit", "race", "--proof", target, code=2)
+    assert (tmp_path / target).samefile(path)
+    assert path.read_bytes() == PHOTO.read_bytes()
+
+
+def test_a_proof_cannot_replace_the_file_redirected_to_standard_input(tmp_path: Path) -> None:
+    race = tmp_path / "race"
+    race.write_bytes(PHOTO.read_bytes())
+    with race.open("rb") as source:
+        completed = subprocess.run(
+            [*COMMAND, "audit", "-", "--proof", race], stdin=source, cwd=tmp_path, env=ENV,
+            capture_output=True, timeout=10,
+        )
+    assert completed.returncode == 2 and not completed.stdout
+    assert b"E_IO" in completed.stderr and b"Traceback" not in completed.stderr
+    assert race.read_bytes() == PHOTO.read_bytes()
+
+
+def test_a_failed_atomic_move_leaves_the_previous_certificate_intact(tmp_path: Path) -> None:
+    path = tmp_path / "proof"
+    path.write_bytes(b"previous")
+    script = """
+import os, runpy
+from pathlib import Path
+def fail(source: str, target: str) -> None:
+    assert Path(source).parent == Path(target).resolve().parent
+    assert Path(source).read_bytes() and Path(target).read_bytes() == b'previous'
+    raise OSError
+os.replace = fail
+runpy.run_module('finishproof', run_name='__main__')
+"""
+    error = run(tmp_path, "audit", PHOTO, "--proof", path, code=2, command=[sys.executable, "-c", script])
+    assert "E_IO" in error
+    assert list(tmp_path.iterdir()) == [path] and path.read_bytes() == b"previous"
+
+
+def test_an_unexpected_failure_reports_one_line_and_no_verdict(tmp_path: Path) -> None:
+    script = """
+from unittest.mock import patch
+from finishproof.cli import main
+with patch('finishproof.cli.audit', side_effect=RuntimeError('unexpected\\nsecond line')):
+    raise SystemExit(main())
+"""
+    error = run(tmp_path, "audit", PHOTO, "--json", code=1, command=[sys.executable, "-c", script])
+    assert len(error.splitlines()) == 1 and "internal" in error.lower()
+
+
+def test_a_closed_output_pipe_stops_without_a_traceback(tmp_path: Path) -> None:
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    with os.fdopen(write_end, "wb") as stream:
+        completed = subprocess.run(
+            [*COMMAND, "audit", PHOTO, "--json"], cwd=tmp_path, env=ENV, stdout=stream,
+            stderr=subprocess.PIPE, timeout=10,
+        )
+    assert completed.stderr == b""
+
+
+def test_a_keyboard_interrupt_stops_without_a_traceback(tmp_path: Path) -> None:
+    script = """
+from unittest.mock import patch
+from finishproof.cli import main
+with patch('finishproof.cli.audit', side_effect=KeyboardInterrupt):
+    raise SystemExit(main())
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script, "audit", PHOTO], cwd=tmp_path, env=ENV, capture_output=True, timeout=10
+    )
+    assert completed.returncode != 0 and not completed.stdout
+    assert b"Traceback" not in completed.stderr

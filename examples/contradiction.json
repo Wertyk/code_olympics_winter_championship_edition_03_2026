@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "unit": "ms",
+  "clocks": [
+    {"id": "left", "correction": [-2, 2]},
+    {"id": "right", "correction": [-2, 2]}
+  ],
+  "observations": [
+    {"id": "o1", "event": "A", "clock": "left", "reading": 10000, "error": 1},
+    {"id": "o2", "event": "B", "clock": "right", "reading": 10005, "error": 1}
+  ],
+  "sync": [
+    {"id": "s1", "from": "left", "to": "right", "range": [10, 12]}
+  ],
+  "query": ["A", "B"]
+}
