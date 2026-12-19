@@ -108,9 +108,18 @@ def test_a_long_key_is_cut_in_the_path_and_the_rest_of_the_path_stays() -> None:
     assert "k" * 38 not in message
 
 
-def test_a_long_file_name_is_cut() -> None:
+def test_a_long_file_name_keeps_its_end_within_the_limit() -> None:
     message = str(InputError(ErrorCode.IO, "d/" * 500 + "race.json", "no such file"))
-    assert message.startswith("error[E_IO] " + "d/" * 18 + "d...: ")
+    assert message.startswith("error[E_IO] ..." + "d/" * 14 + "race.json: ")
+
+
+def test_the_start_of_a_shortened_file_name_is_a_complete_escape() -> None:
+    tail = "a" * 31
+    name = "prefix" + "\u2603" + tail
+    message = str(InputError(ErrorCode.IO, name, "no such file"))
+    assert message.startswith("error[E_IO] ...\\u2603" + tail + ": ")
+    message = str(InputError(ErrorCode.IO, name + "b", "no such file"))
+    assert message.startswith("error[E_IO] ..." + tail + "b: ")
 
 
 @REPRODUCIBLE

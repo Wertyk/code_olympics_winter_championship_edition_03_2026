@@ -74,7 +74,7 @@ def shown_location(location: Location) -> str:
     if isinstance(location, Position):
         return f"line {location.line}, column {location.column}"
     if isinstance(location, str):
-        return escaped(location)
+        return "standard input" if location == "-" else escaped(location, keep_end=True)
     return "$" + "".join(_path_part(part) for part in location)
 
 
@@ -86,31 +86,25 @@ def _path_part(part: str | int) -> str:
     return '["' + escaped(part) + '"]'
 
 
-def escaped(text: str) -> str:
-    """The text in printable ASCII, cut to TEXT_LIMIT characters with a mark at the end if it is longer.
+def escaped(text: str, *, keep_end: bool = False) -> str:
+    """Keep up to TEXT_LIMIT printable ASCII characters, starting at the end for file names.
 
     Only as much of the text is escaped as can be shown, and an escape is never cut in half.
     """
     pieces: list[str] = []
     length = 0
-    for char in text:
+    for char in reversed(text) if keep_end else text:
         piece = _escape(char)
-        length += len(piece)
-        if length > TEXT_LIMIT:
-            return _cut(pieces)
-        pieces.append(piece)
-    return "".join(pieces)
-
-
-def _cut(pieces: list[str]) -> str:
-    kept: list[str] = []
-    length = 0
-    for piece in pieces:
-        length += len(piece)
-        if length > TEXT_LIMIT - len(_CUT_MARK):
+        if length + len(piece) > TEXT_LIMIT:
+            while length + len(_CUT_MARK) > TEXT_LIMIT:
+                length -= len(pieces.pop())
+            pieces.append(_CUT_MARK)
             break
-        kept.append(piece)
-    return "".join(kept) + _CUT_MARK
+        pieces.append(piece)
+        length += len(piece)
+    if keep_end:
+        pieces.reverse()
+    return "".join(pieces)
 
 
 def _escape(char: str) -> str:
