@@ -3,11 +3,15 @@
 Section 6 prints the scenario counts only for 6.1. The other counts are derived in comments from the model of
 section 2: a scenario is one choice of every correction and every event time, so the count is a sum over the
 allowed corrections of the product of the numbers of allowed times of each event.
+
+The limit on the work of the oracle is not part of SPEC.md. Its step counts follow the rule written above the
+tests of the refusal.
 """
 
 from __future__ import annotations
 
 import ast
+import itertools
 import sys
 import time
 from collections.abc import Iterable
@@ -16,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from .brute_force import OracleAnswer, enumerate_race
+from .brute_force import OracleAnswer, enumerate_race, estimated_steps
 
 ORACLE_SOURCE = Path(__file__).with_name("brute_force.py")
 
@@ -194,6 +198,43 @@ def test_all_observations_of_one_event_hold_at_once(
     assert enumerate_race(two_readings) == consistent(gap, verdict, scenarios)
 
 
+# Direction of the corrections and of the sync
+#
+# The races above keep their answers when every correction changes sign and every sync is read the other
+# way round, because their clock intervals are symmetric around zero or the race is symmetric itself.
+# These are not.
+
+
+def test_a_correction_is_added_to_the_reading() -> None:
+    # T(A) = 0 + C(p) = 0 and T(B) = 0 + C(q) = 2.
+    exact_clocks = race(
+        [clock("p", 0, 0), clock("q", 2, 2)],
+        [observation("a", "A", "p", 0, 0), observation("b", "B", "q", 0, 0)],
+    )
+    assert enumerate_race(exact_clocks) == consistent((2, 2), "A_PROVEN", 1)
+
+
+def test_clocks_with_unequal_intervals_away_from_zero_shift_the_gap_by_their_difference() -> None:
+    # gap = (C(q) - C(p)) + (error of b - error of a). C(q) - C(p) lies in [4 - 2, 7 - 1] = [2, 6] and the
+    # difference of errors in [-2, 2], so the gap lies in [0, 8]. 2 * 4 corrections, 3 times of A and 3 of B.
+    unequal_clocks = race(
+        [clock("p", 1, 2), clock("q", 4, 7)],
+        [observation("a", "A", "p", 100, 1), observation("b", "B", "q", 100, 1)],
+    )
+    assert enumerate_race(unequal_clocks) == consistent((0, 8), "A_OR_TIE", 2 * 4 * 3 * 3)
+
+
+def test_a_sync_bounds_the_correction_of_its_target_minus_that_of_its_source() -> None:
+    # C(q) - C(p) in [3, 5] with C(p) = 0 leaves C(q) in [3, 5] of its [-4, 10]. T(A) = 100 and
+    # T(B) = 100 + C(q), so the gap is C(q). Without the sync it would lie in [-4, 10].
+    positive_sync = race(
+        [clock("p", 0, 0), clock("q", -4, 10)],
+        [observation("a", "A", "p", 100, 0), observation("b", "B", "q", 100, 0)],
+        [sync("s", "p", "q", 3, 5)],
+    )
+    assert enumerate_race(positive_sync) == consistent((3, 5), "A_PROVEN", 3)
+
+
 # A race small enough to write down every scenario.
 #
 # C(q) - C(p) in [-1, 0] rules out C(p) = 0, C(q) = 1. A and B have no error, so T(A) = 10 + C(p) and
@@ -222,6 +263,45 @@ HAND_SCENARIOS = [
 ]
 
 
+# C(p), C(q), T(A), T(B), T(F): two beyond the listed values on every side.
+HAND_BOX = (range(-2, 4), range(-2, 4), range(8, 14), range(8, 14), range(17, 25))
+
+
+def satisfies(race_file: dict[str, Any], corrections: dict[str, int], times: dict[str, int]) -> bool:
+    """Every measurement of the race, written as the inequality of SPEC.md section 2."""
+    for measurement in race_file["clocks"]:
+        lo, hi = measurement["correction"]
+        if not lo <= corrections[measurement["id"]] <= hi:
+            return False
+    for measurement in race_file["observations"]:
+        reading, error = measurement["reading"], measurement["error"]
+        offset = times[measurement["event"]] - corrections[measurement["clock"]]
+        if not reading - error <= offset <= reading + error:
+            return False
+    for measurement in race_file["sync"]:
+        lo, hi = measurement["range"]
+        if not lo <= corrections[measurement["to"]] - corrections[measurement["from"]] <= hi:
+            return False
+    return True
+
+
+def hand_race_holds(scenario: tuple[int, ...]) -> bool:
+    correction_p, correction_q, time_a, time_b, time_f = scenario
+    corrections = {"p": correction_p, "q": correction_q}
+    return satisfies(HAND_RACE, corrections, {"A": time_a, "B": time_b, "F": time_f})
+
+
+def test_every_scenario_listed_by_hand_satisfies_every_measurement() -> None:
+    assert [scenario for scenario in HAND_SCENARIOS if not hand_race_holds(scenario)] == []
+
+
+def test_no_other_scenario_near_the_listed_ones_satisfies_the_measurements() -> None:
+    for values, box in zip(zip(*HAND_SCENARIOS), HAND_BOX):
+        assert box.start < min(values) and max(values) < box.stop - 1
+    found = [scenario for scenario in itertools.product(*HAND_BOX) if hand_race_holds(scenario)]
+    assert sorted(found) == sorted(HAND_SCENARIOS)
+
+
 def test_small_race_agrees_with_its_scenarios_listed_by_hand() -> None:
     assert len(set(HAND_SCENARIOS)) == len(HAND_SCENARIOS)
     gaps = [time_b - time_a for _, _, time_a, time_b, _ in HAND_SCENARIOS]
@@ -230,6 +310,13 @@ def test_small_race_agrees_with_its_scenarios_listed_by_hand() -> None:
 
 
 # Refusal of an oversized race
+#
+# Before it builds anything, the oracle estimates its work in steps. For every combination of corrections
+# it takes one step for each clock and each sync, one for each observation at each time of the window
+# scanned for its event, and one for each pair of times of the two queried events. The window scanned for
+# an event has 2 * error + 1 times, for the observation of that event with the least error.
+# Above 800 000 steps the race is refused. Each combination takes at least four steps: one clock, a window
+# of A, a window of B and a pair, so more than 200 000 combinations are always refused.
 
 
 @pytest.mark.parametrize(
@@ -259,17 +346,149 @@ def test_race_with_exactly_200_000_correction_combinations_is_enumerated() -> No
     assert enumerate_race(at_the_limit) == consistent((1, 1), "A_PROVEN", 200_000)
 
 
+def wide_windows(*extra: dict[str, Any]) -> dict[str, Any]:
+    """One exact clock, A with error 399 and B with error 499, both read at 0."""
+    return race(
+        [clock("c", 0, 0)],
+        [observation("a", "A", "c", 0, 399), observation("b", "B", "c", 0, 499), *extra],
+    )
+
+
+@pytest.mark.parametrize(
+    ("oracle_race", "steps"),
+    [
+        # 5 * 5 combinations, each: 2 clocks + 1 sync + 3 times of A + 3 of B + 3 * 3 pairs.
+        pytest.param(photo_finish(-2, 2), 25 * (2 + 1 + 3 + 3 + 9), id="photo-finish"),
+        # 2 * 2 combinations, each: 2 clocks + 1 sync + 1 time of A + 1 of B + 3 of F for 2 observations
+        # + 1 pair.
+        pytest.param(HAND_RACE, 4 * (2 + 1 + 1 + 1 + 3 * 2 + 1), id="hand-race"),
+        # 10 combinations, each: 1 clock + 3 times of A for 2 observations + 5 of B + 3 * 5 pairs.
+        pytest.param(
+            race(
+                [clock("c", 0, 9)],
+                [
+                    observation("a1", "A", "c", 0, 5),
+                    observation("a2", "A", "c", 0, 1),
+                    observation("b", "B", "c", 0, 2),
+                ],
+            ),
+            10 * (1 + 3 * 2 + 5 + 3 * 5),
+            id="window-of-the-least-error",
+        ),
+        pytest.param(wide_windows(), 800_000, id="wide-windows"),
+        pytest.param(
+            race(
+                [clock("c", -(10**12), 10**12)],
+                [observation("a", "A", "c", 0, 0), observation("b", "B", "c", 0, 0)],
+            ),
+            (2 * 10**12 + 1) * 4,
+            id="numbers-at-the-race-limit",
+        ),
+    ],
+)
+def test_the_work_is_estimated_from_corrections_windows_and_pairs(
+    oracle_race: dict[str, Any], steps: int
+) -> None:
+    assert estimated_steps(oracle_race) == steps
+
+
+def test_race_estimated_at_exactly_800_000_steps_is_enumerated() -> None:
+    # One combination: 1 clock + 799 times of A + 999 times of B + 799 * 999 pairs = 800 000 steps.
+    # T(A) in [-399, 399] and T(B) in [-499, 499], each pair one scenario.
+    assert enumerate_race(wide_windows()) == consistent((-898, 898), "UNDECIDED", 799 * 999)
+
+
+@pytest.mark.parametrize(
+    "oversized",
+    [
+        # 800 000 steps as above + 1 time of F.
+        pytest.param(wide_windows(observation("f", "F", "c", 0, 0)), id="one-step-past-the-limit"),
+        # 800 000 steps as above + 799 for checking the second observation of A at each of its times.
+        pytest.param(wide_windows(observation("a2", "A", "c", 0, 399)), id="second-observation-of-a"),
+        # 1 + 200 001 + 200 001 + 200 001 * 200 001 steps, all but 4 of them in the windows and the pairs.
+        pytest.param(
+            race(
+                [clock("c", 0, 0)],
+                [observation("a", "A", "c", 0, 100_000), observation("b", "B", "c", 0, 100_000)],
+            ),
+            id="errors-of-100-000",
+        ),
+        pytest.param(
+            race(
+                [clock("c", 0, 0)],
+                [
+                    observation("a", "A", "c", 0, 0),
+                    observation("b", "B", "c", 0, 0),
+                    observation("f", "F", "c", 0, 10**12),
+                ],
+            ),
+            id="window-outside-the-query-at-the-race-limit",
+        ),
+    ],
+)
+def test_race_estimated_above_800_000_steps_is_refused_at_once(oversized: dict[str, Any]) -> None:
+    started = time.monotonic()
+    with pytest.raises(ValueError):
+        enumerate_race(oversized)
+    assert time.monotonic() - started < 1
+
+
 # Independence from the product
+
+
+# importlib and __import__ load modules whose names no import statement shows.
+DYNAMIC_IMPORT_MODULE = "importlib"
+DYNAMIC_IMPORT_NAME = "__import__"
+
+
+def import_problems(source: str) -> list[str]:
+    """What in the source could reach the product: anything but plain imports of the standard library."""
+    problems = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Name) and node.id == DYNAMIC_IMPORT_NAME:
+            problems.append(node.id)
+        elif isinstance(node, ast.Attribute) and node.attr == DYNAMIC_IMPORT_NAME:
+            problems.append(node.attr)
+        elif isinstance(node, ast.ImportFrom) and (node.level != 0 or node.module is None):
+            problems.append("." * node.level + (node.module or ""))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module]
+            problems.extend(module for module in modules if not is_plain_standard_module(module))
+    return problems
+
+
+def is_plain_standard_module(module: str) -> bool:
+    top = module.partition(".")[0]
+    return top in sys.stdlib_module_names and top != DYNAMIC_IMPORT_MODULE
 
 
 def test_oracle_imports_only_the_standard_library_and_nothing_from_the_product() -> None:
     source = ORACLE_SOURCE.read_text(encoding="utf-8")
-    imported: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            imported.update(alias.name.partition(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            assert node.level == 0 and node.module is not None
-            imported.add(node.module.partition(".")[0])
-    assert imported <= sys.stdlib_module_names
+    assert import_problems(source) == []
     assert "finishproof" not in source.lower()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("import finishproof\n", id="the product"),
+        pytest.param("import finishproof.domain.solver as solver\n", id="a module of the product"),
+        pytest.param("from finishproof.domain import solver\n", id="from the product"),
+        pytest.param("def later():\n    import finishproof\n", id="inside a function"),
+        pytest.param("from . import brute_force\n", id="relative"),
+        pytest.param("import hypothesis\n", id="outside the standard library"),
+        pytest.param("import importlib\n", id="importlib"),
+        pytest.param("import importlib.util\n", id="a module of importlib"),
+        pytest.param("from importlib import import_module\n", id="from importlib"),
+        pytest.param("solver = __import__('finish' + 'proof')\n", id="__import__"),
+        pytest.param(
+            "import builtins\nsolver = builtins.__import__('finish' + 'proof')\n", id="builtins.__import__"
+        ),
+    ],
+)
+def test_the_import_check_rejects_what_could_reach_the_product(source: str) -> None:
+    assert import_problems(source) != []
+
+
+def test_the_import_check_accepts_standard_modules() -> None:
+    assert import_problems("import itertools\nimport collections.abc\nfrom math import prod\n") == []

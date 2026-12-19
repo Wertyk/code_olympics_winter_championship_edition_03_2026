@@ -3,6 +3,8 @@
 It tries each combination of clock corrections and, for each, every time of every event, and keeps what
 satisfies every measurement written as the plain inequality of the model. It shares no reasoning with the
 solver on purpose: when the two disagree, one of them is wrong.
+
+Before it builds anything it estimates its work and refuses a race that would take too long.
 """
 
 from __future__ import annotations
@@ -13,8 +15,9 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-# Beyond this the enumeration runs for minutes; refusing is more useful than hanging.
-_MAX_CORRECTION_COMBINATIONS = 200_000
+# Refusing is more useful than hanging. A combination of corrections takes at least four steps, so this
+# admits up to 200 000 combinations, and the slowest race within it takes under a second.
+_MAX_STEPS = 800_000
 
 Measurement = Mapping[str, Any]
 Corrections = dict[str, int]
@@ -36,10 +39,12 @@ class OracleAnswer:
 
 
 def enumerate_race(race: Mapping[str, Any]) -> OracleAnswer:
-    """Answer the query of a valid race; raise ValueError if there are too many corrections to try."""
+    """Answer the query of a valid race; raise ValueError if it needs more than _MAX_STEPS steps."""
+    steps = estimated_steps(race)
+    if steps > _MAX_STEPS:
+        raise ValueError(f"an estimated {steps} steps, more than {_MAX_STEPS}")
     clocks: Sequence[Measurement] = race["clocks"]
     syncs: Sequence[Measurement] = race["sync"]
-    _refuse_too_many_combinations(clocks)
     first, second = race["query"]
     observations_by_event = _observations_by_event(race["observations"])
     scenarios = 0
@@ -65,12 +70,23 @@ def enumerate_race(race: Mapping[str, Any]) -> OracleAnswer:
     )
 
 
-def _refuse_too_many_combinations(clocks: Sequence[Measurement]) -> None:
-    combinations = math.prod(clock["correction"][1] - clock["correction"][0] + 1 for clock in clocks)
-    if combinations > _MAX_CORRECTION_COMBINATIONS:
-        raise ValueError(
-            f"{combinations} combinations of clock corrections, more than {_MAX_CORRECTION_COMBINATIONS}"
-        )
+def estimated_steps(race: Mapping[str, Any]) -> int:
+    """An upper bound of the steps of enumerate_race, computed from the numbers in the race alone.
+
+    For every combination of corrections: one step for each clock and each sync, one for each observation at
+    each time of the window scanned for its event, and one for each pair of times of the two queried events.
+    """
+    combinations = math.prod(hi - lo + 1 for lo, hi in (clock["correction"] for clock in race["clocks"]))
+    windows: dict[str, int] = {}
+    counts: dict[str, int] = {}
+    for observation in race["observations"]:
+        event, window = observation["event"], 2 * observation["error"] + 1
+        windows[event] = min(window, windows.get(event, window))
+        counts[event] = counts.get(event, 0) + 1
+    first, second = race["query"]
+    scans = sum(window * counts[event] for event, window in windows.items())
+    per_combination = len(race["clocks"]) + len(race["sync"]) + scans + windows[first] * windows[second]
+    return combinations * per_combination
 
 
 def _observations_by_event(observations: Sequence[Measurement]) -> dict[str, list[Measurement]]:
@@ -115,7 +131,7 @@ def _observation_holds(observation: Measurement, time: int, corrections: Correct
 def _event_times(observations: Sequence[Measurement], corrections: Corrections) -> list[int]:
     """Every time of one event that satisfies all of its observations."""
     # A time that satisfies every observation lies in the window of each one, so scanning any single window
-    # misses nothing. The narrowest is the cheapest to scan.
+    # misses nothing. The narrowest is the cheapest to scan, and it is the one that estimated_steps counts.
     scanned = min(observations, key=lambda observation: observation["error"])
     centre = scanned["reading"] + corrections[scanned["clock"]]
     candidates = range(centre - scanned["error"], centre + scanned["error"] + 1)
