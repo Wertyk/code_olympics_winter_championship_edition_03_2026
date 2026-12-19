@@ -18,7 +18,7 @@ from enum import Enum
 
 from finishproof.domain.model import LARGEST_K, Race, Scenario, Verdict
 from finishproof.domain.solver import Conflict, Solution, solve
-from finishproof.domain.verdict import classify
+from finishproof.domain.verdict import Outcome, classify
 
 
 class ThresholdResult(Enum):
@@ -35,6 +35,12 @@ class Counterexample:
     k: int
     gap: int
     scenario: Scenario
+
+    @property
+    def outcome(self) -> Outcome:
+        if self.gap == 0:
+            return Outcome.TIE
+        return Outcome.A if self.gap > 0 else Outcome.B
 
 
 @dataclass(frozen=True, slots=True)

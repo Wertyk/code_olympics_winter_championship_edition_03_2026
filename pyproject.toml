@@ -10,6 +10,9 @@ requires-python = ">=3.11"
 dependencies = []
 dynamic = ["version"]
 
+[project.scripts]
+finishproof = "finishproof.cli:main"
+
 [tool.setuptools.dynamic]
 version = { attr = "finishproof.__version__" }
 

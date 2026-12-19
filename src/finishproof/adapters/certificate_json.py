@@ -6,10 +6,15 @@ The reader checks stages 1 to 3 of section 3.3. Checking a claim against the rac
 from __future__ import annotations
 
 import json
+import os
+import stat
+import sys
+import tempfile
 from collections.abc import Sequence
+from contextlib import suppress
 from typing import BinaryIO
 
-from finishproof.adapters.input_error import JsonPath
+from finishproof.adapters.input_error import ErrorCode, InputError, JsonPath
 from finishproof.adapters.json_values import (
     VERSION,
     check_version,
@@ -22,7 +27,7 @@ from finishproof.adapters.json_values import (
     word,
 )
 from finishproof.adapters.race_json import read_race
-from finishproof.adapters.strict_json import FileName, JsonValue, parse_json, read_input
+from finishproof.adapters.strict_json import STANDARD_INPUT, FileName, JsonValue, parse_json, read_input
 from finishproof.domain.certificate import (
     Certificate,
     Chains,
@@ -55,12 +60,46 @@ _STEP_FIELDS = ("kind", "id", "side")
 # Writing
 
 
+def write_certificate(name: str, race_name: str, certificate: Certificate) -> None:
+    """Replace the target only after a complete certificate has been written and closed."""
+    data = certificate_to_json(certificate).encode("ascii")
+    try:
+        _check_target(name, race_name)
+        directory = os.path.realpath(os.path.dirname(name) or ".", strict=True)
+        temporary = tempfile.NamedTemporaryFile(dir=directory, delete=False)
+        try:
+            with temporary:
+                temporary.write(data)
+            os.replace(temporary.name, name)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(temporary.name)
+            raise
+    except InputError:
+        raise
+    except (OSError, ValueError):
+        raise InputError(ErrorCode.IO, name, "cannot write the certificate") from None
+
+
+def _check_target(name: str, race_name: str) -> None:
+    try:
+        target = os.stat(name)
+    except FileNotFoundError:
+        return
+    # Compare file identities so links, alternate spellings and redirected stdin count too.
+    source = os.fstat(sys.stdin.fileno()) if race_name == STANDARD_INPUT else os.stat(race_name)
+    if os.path.samestat(target, source):
+        raise InputError(ErrorCode.IO, name, "cannot replace the race file")
+    if not stat.S_ISREG(target.st_mode):
+        raise InputError(ErrorCode.IO, name, "expected a regular file")
+
+
 def certificate_to_json(certificate: Certificate) -> str:
     """The certificate as ASCII JSON, indented by two spaces, with a newline at the end."""
-    return json.dumps(_document(certificate), indent=2, ensure_ascii=True) + "\n"
+    return json.dumps(certificate_document(certificate), indent=2, ensure_ascii=True) + "\n"
 
 
-def _document(certificate: Certificate) -> dict[str, object]:
+def certificate_document(certificate: Certificate) -> dict[str, object]:
     head: dict[str, object] = {
         "version": VERSION,
         "query": [certificate.query.first, certificate.query.second],
@@ -77,9 +116,9 @@ def _document(certificate: Certificate) -> dict[str, object]:
             "upper": _written_steps(certificate.chains.upper),
         },
         "scenarios": {
-            "lower": _written_scenario(scenarios.lower),
-            "upper": _written_scenario(scenarios.upper),
-            "tie": None if scenarios.tie is None else _written_scenario(scenarios.tie),
+            "lower": scenario_document(scenarios.lower),
+            "upper": scenario_document(scenarios.upper),
+            "tie": None if scenarios.tie is None else scenario_document(scenarios.tie),
         },
     }
 
@@ -88,7 +127,7 @@ def _written_steps(steps: Sequence[Step]) -> list[dict[str, str]]:
     return [{"kind": step.kind.value, "id": step.id, "side": step.side.value} for step in steps]
 
 
-def _written_scenario(scenario: Scenario) -> dict[str, dict[str, int]]:
+def scenario_document(scenario: Scenario) -> dict[str, dict[str, int]]:
     return {"corrections": dict(scenario.corrections), "times": dict(scenario.times)}
 
 
