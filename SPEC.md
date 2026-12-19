@@ -136,7 +136,8 @@ reported as `E_VERSION`. If one stage has several errors, the same file always g
 A `unit` that is not a string is `E_TYPE`, and any other string than `"ms"` is `E_UNIT`; `version` likewise.
 
 A certificate file goes through stages 1 to 3. A malformed argument is
-reported before any file is opened. `verify` then checks the race file completely, and whether it has the sync of
+reported before any file is opened. That includes a sync identifier that section 3 does not allow; an allowed one that the
+race does not have is `E_REFERENCE`. `verify` then checks the race file completely, and whether it has the sync of
 `--assume`, before it opens the certificate.
 
 A message has the form `error[CODE] LOCATION: explanation`. The location is a line and a column for `E_DEPTH` and
@@ -367,6 +368,7 @@ Each part of the answer has its own evidence:
 | `INCONSISTENT` | `null` | `null` | `null` | `K` | `null` |
 
 - The counterexample is a scenario at `k + 1` in which the winner does not win. Its `gap` is the gap of that scenario.
+- A scenario at `smallest_consistent_k` shows that this `k` is consistent.
 - When `smallest_consistent_k` is a positive number `m`, a conflict certificate for the race at `m - 1` shows that nothing
   smaller is consistent. Otherwise this certificate is `null`.
 
@@ -404,7 +406,8 @@ finishproof --version
 - `--help` also works after a command. Without a command the same help goes to standard error, with exit code 2.
 - The first line of a text answer is the result in capitals and one sentence that says it in words, with the real names of
   the events. Further down, long names may be replaced by `#A`, `#B` and similar aliases, which the report explains. After an assumption it
-  is preceded by the line that names the assumption.
+  is preceded by the line that names the assumption. `verify` says in its sentence what the certificate claims, for
+  example that A won, since `B_PROVEN` alone does not tell which event is B.
 
 | Exit code | Meaning |
 |---:|---|
@@ -421,8 +424,8 @@ JSON output:
 | Command | Fields |
 |---|---|
 | `audit` | `verdict`, `a`, `b`, `gap` (`[lower, upper]` or `null`), `possible` (from `"A"`, `"TIE"`, `"B"`, in this order), `recorded_lead` (or `null`), `assume` (`{"sync", "k"}` or `null`), `certificate` |
-| `verify` | `result` (`"VERIFIED"` or `"REJECTED"`), `verdict` (the one in the certificate), `reason`, `detail` (both `null` when verified), `assume` |
-| `threshold` | `sync`, `result`, `winner`, `k`, `smallest_consistent_k`, `certificate_k` (the `k` that the certificate is about), `certificate`, `counterexample` (`{"k", "gap", "scenario"}` or `null`), `conflict_below` (the certificate at `smallest_consistent_k - 1` or `null`) |
+| `verify` | `result` (`"VERIFIED"` or `"REJECTED"`), `verdict`, `a`, `b` (the verdict and the query in the certificate), `reason`, `detail` (both `null` when verified), `assume` |
+| `threshold` | `sync`, `result`, `winner`, `k`, `smallest_consistent_k`, `certificate_k` (the `k` that the certificate is about), `certificate`, `counterexample` (`{"k", "gap", "scenario"}` or `null`), `smallest_consistent_scenario` (a scenario at `smallest_consistent_k` or `null`), `conflict_below` (the certificate at `smallest_consistent_k - 1` or `null`) |
 
 ## 9. Not supported
 
