@@ -117,7 +117,7 @@ def _arguments(argv: Sequence[str]) -> argparse.Namespace:
     if command == "threshold":
         parser.add_argument("--sync", required=True, action="append")
     else:
-        parser.add_argument("--assume", action="append", type=_assumption if command == "audit" else str)
+        parser.add_argument("--assume", action="append", type=_assumption)
     if command == "audit":
         parser.add_argument("--proof", action="append")
     elif command == "verify":
@@ -140,8 +140,7 @@ def _arguments(argv: Sequence[str]) -> argparse.Namespace:
 def _answer(args: argparse.Namespace) -> tuple[str, int]:
     race, identity = read_race_with_identity(args.race)
     if args.command == "verify":
-        assumption = _assumption(args.assume) if args.assume is not None else None
-        checked = verify_from(race, lambda: read_certificate(args.certificate), assumption)
+        checked = verify_from(race, lambda: read_certificate(args.certificate), args.assume)
         text = json_report.verify(checked) if args.json else text_report.verify(checked)
         return text, 0 if checked.verified else 4
 

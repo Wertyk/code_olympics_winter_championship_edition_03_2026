@@ -283,16 +283,26 @@ def test_threshold_proves_a_win_only_between_the_consistency_and_winning_limits(
     check_threshold_certificates(tmp_path, path, answer)
 
 
-def test_threshold_keeps_the_answer_on_one_line_for_long_names(tmp_path: Path) -> None:
+def opening(lines: list[str], code: str) -> tuple[str, list[str]]:
+    assert lines[0].startswith(code + "  ")
+    count = 2 if lines[1].startswith("    ") else 1
+    sentence = " ".join(line.strip() for line in lines[:count])
+    assert sentence.endswith(".")
+    assert "#A" not in sentence and "#B" not in sentence
+    assert not lines[count].startswith("    ")
+    return sentence, lines[count:]
+
+
+def test_threshold_names_the_winner_and_explains_the_long_sync_before_evidence(tmp_path: Path) -> None:
     race = example(PHOTO)
     sync, winner = "s" * 64, "X" * 64
     race["sync"][0]["id"] = sync
     race["observations"][0]["event"] = race["query"][0] = winner
     text = run(tmp_path, "threshold", "-", "--sync", sync, data=encoded(race))
-    first = text.splitlines()[0]
-    assert first.startswith("AT_MOST  ") and "2 ms" in first and first.endswith(".")
-    assert winner in text and sync in text
-    assert "#A " in first and f"#A = {winner}" in text
+    first, rest = opening(text.splitlines(), "AT_MOST")
+    assert winner in first and "2 ms" in first and "#S" in first
+    assert rest[0].strip() == f"#S = {sync}"
+    assert rest[1].startswith("At k = 2 ms")
 
 
 def test_threshold_distinguishes_the_second_winner_from_an_event_named_b(tmp_path: Path) -> None:
@@ -301,10 +311,11 @@ def test_threshold_distinguishes_the_second_winner_from_an_event_named_b(tmp_pat
     race["query"] = ["B", winner]
     race["observations"][0]["event"] = winner
     text = run(tmp_path, "threshold", "-", "--sync", "s1", data=encoded(race))
-    assert "#B " in text.splitlines()[0] and f"#B = {winner}" in text
+    first, _ = opening(text.splitlines(), "AT_MOST")
+    assert first.startswith(f"AT_MOST  {winner} ") and "2 ms" in first
 
 
-def test_threshold_aliases_leave_room_for_both_thirteen_digit_limits(tmp_path: Path) -> None:
+def test_threshold_names_the_winner_with_both_thirteen_digit_limits(tmp_path: Path) -> None:
     race = example(PHOTO)
     race["clocks"][0]["correction"] = [10**12, 10**12]
     race["clocks"][1]["correction"] = [-(10**12), 0]
@@ -313,8 +324,8 @@ def test_threshold_aliases_leave_room_for_both_thirteen_digit_limits(tmp_path: P
     first["reading"], second["reading"] = -(10**12), 5 * 10**11
     first["error"] = second["error"] = 0
     text = run(tmp_path, "threshold", "-", "--sync", "s1", data=encoded(race))
-    line = text.splitlines()[0]
-    assert line.startswith("AT_MOST  ") and "#A " in line and line.endswith(".")
+    line, _ = opening(text.splitlines(), "AT_MOST")
+    assert "X" * 64 in line
     assert "1000000000000 <= k <= 1499999999999" in line
 
 
@@ -475,7 +486,7 @@ def test_long_conflicting_measurements_keep_their_names_and_aligned_limits(tmp_p
     assert sorted(re.findall(r"\(weight (-?\d+)\)", text)) == ["-9999", "-999999999999"]
 
 
-@pytest.mark.parametrize("length", [4, 64])
+@pytest.mark.parametrize("length", [4, 14, 64])
 def test_event_names_and_large_numbers_fit_in_eighty_columns(tmp_path: Path, length: int) -> None:
     race = example(PHOTO)
     for index, event in enumerate(["X" * length, "Y" * length]):
@@ -490,7 +501,15 @@ def test_event_names_and_large_numbers_fit_in_eighty_columns(tmp_path: Path, len
         assert "assum" in first.lower() and f"{k} ms" in first
         assert race["sync"][0]["id"] in text
         code = {2: "A_PROVEN", 3: "A_OR_TIE", 4: "UNDECIDED", K: "UNDECIDED"}[k]
-        assert text.splitlines()[1].startswith(code + "  ") and text.splitlines()[1].endswith(".")
+        headline, rest = opening(text.splitlines()[1:], code)
+        assert race["query"][0] in headline
+        if k >= 4:
+            assert race["query"][1] in headline
+        if k == 2:
+            assert f"{race['query'][0]} won" in headline
+        lead = next(i for i, line in enumerate(rest) if line.startswith("Recorded lead"))
+        assert all(line.startswith("  #") for line in rest[:lead])
+        assert not any(line.startswith("  #") for line in rest[lead:])
         if k == 2:
             steps = [line for line in text.splitlines() if re.match(r"\s*\d+\.", line)]
             assert len(steps) == 3
@@ -501,11 +520,24 @@ def test_event_names_and_large_numbers_fit_in_eighty_columns(tmp_path: Path, len
             assert "XXXX wins" in text
             if k == 4:
                 assert "YYYY wins" in text
-        else:
+        elif length == 64:
             assert f"#A = {'X' * length}" in text and f"#B = {'Y' * length}" in text
         if k == 3:
-            winner = "XXXX" if length == 4 else "#A"
+            winner = "#A" if length == 64 else race["query"][0]
             assert re.search(rf"tie\s*\|\s*{winner} wins", text)
+
+
+def test_a_tie_names_both_long_events_in_two_lines_before_the_aliases(tmp_path: Path) -> None:
+    race = example(EXAMPLES / "exact_tie.json")
+    a, b = "X-" * 32, "Y." * 32
+    race["query"] = [a, b]
+    for observation, event in zip(race["observations"], race["query"]):
+        observation["event"] = event
+    lines = run(tmp_path, "audit", "-", data=encoded(race)).splitlines()
+    headline, rest = opening(lines, "TIE_PROVEN")
+    assert f"{a} and {b} tied" in headline
+    assert rest[:2] == [f"  #A = {a}", f"  #B = {b}"]
+    assert rest[2].startswith("Recorded lead")
 
 
 EVENT_NAME = st.sampled_from(["A", "B", "X" * 64, "Y" * 64]) | st.from_regex(
@@ -545,19 +577,27 @@ def test_event_labels_agree_with_json_in_every_part_of_the_report(names: list[st
         labels = event_labels(reply.out, query)
         a, b = (labels[name] for name in query)
         leader, other = (labels[name] for name in names)
-        assert f"{leader} by 5 ms" in lines[1]
-        assert f"T({b}) - T({a})" in lines[2]
+        headline, rest = opening(lines, answer["verdict"])
+        if a == "#A":
+            assert rest[:2] == [f"  #A = {query[0]}", f"  #B = {query[1]}"]
+            rest = rest[2:]
+        assert f"{leader} by 5 ms" in rest[0]
+        assert f"T({b}) - T({a})" in rest[1]
         times = re.findall(r"T\(([^)]+)\)", reply.out)
         if k == 2:
             assert answer["verdict"] == ("B_PROVEN" if reverse else "A_PROVEN")
             winner = answer["b"] if reverse else answer["a"]
-            assert lines[0].startswith(f"{answer['verdict']}  {labels[winner]} won")
-            assert f"{leader} wins" in lines[3]
+            assert headline.startswith(f"{answer['verdict']}  {winner} won")
+            assert f"{leader} wins" in rest[2]
             assert times == [b, a, other, leader, leader, other]
         else:
             assert answer["verdict"] == "UNDECIDED"
-            assert f"{leader} ahead" in lines[0] and f"{other} may have won" in lines[0]
-            assert f"{a} wins, tie, {b} wins" in lines[3]
+            assert all(name in headline for name in names)
+            if headline.startswith("UNDECIDED  The readings"):
+                assert f"{names[0]} ahead" in headline and f"{names[1]} may have won" in headline
+            else:
+                assert f"{query[0]} or {query[1]} could win" in headline
+            assert f"{a} wins, tie, {b} wins" in rest[2]
             assert re.search(rf"{re.escape(b)} wins\s*\|\s*{re.escape(a)} wins", reply.out)
             assert times[:2] == [b, a] and sorted(times[2:]) == sorted([a, b])
             rows = re.findall(r"^ +T\(([^)]+)\)\s+(-?\d+)\s*\|\s*(-?\d+)$", reply.out, re.M)
@@ -642,12 +682,27 @@ def test_verify_checks_the_query_before_opening_the_certificate(tmp_path: Path) 
     assert error.startswith("error[E_QUERY] $.query")
 
 
-def test_verify_finishes_the_race_before_checking_the_assumption_limit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("value", ["s1=x", "s1=-1", "unknown=2000000000001", "=2"])
+def test_verify_rejects_malformed_assumptions_before_reading_the_race(
+    tmp_path: Path, value: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     data = example(PHOTO)
     data["query"] = ["A", "A"]
-    args = ("verify", "-", "missing", "--assume", "s1=-1")
-    assert run(tmp_path, *args, data=encoded(data), code=2).startswith("error[E_QUERY] $.query")
+    args = ("verify", "-", "missing", "--assume", value)
+    with io.TextIOWrapper(io.BytesIO(encoded(data))) as source:
+        monkeypatch.setattr(sys, "stdin", source)
+        assert main(args) == 2
+        assert source.buffer.tell() == 0
+    captured = capsys.readouterr()
+    assert not captured.out and "--assume" in captured.err
     assert "--assume" in run(tmp_path, *args, data=PHOTO.read_bytes(), code=2)
+
+
+def test_verify_validates_the_race_before_looking_up_the_assumed_sync(tmp_path: Path) -> None:
+    data = example(PHOTO)
+    data["query"] = ["A", "A"]
+    args = ("verify", "-", "missing", "--assume", "unknown=2")
+    assert run(tmp_path, *args, data=encoded(data), code=2).startswith("error[E_QUERY] $.query")
 
 
 def test_verify_leaves_certificate_stdin_unread_for_an_unknown_sync(
