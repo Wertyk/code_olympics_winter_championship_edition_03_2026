@@ -60,6 +60,21 @@ def verify(race: Race, certificate: Certificate) -> Rejection | None:
     return next(_rejections(race, certificate), None)
 
 
+def verify_scenario(race: Race, scenario: Scenario) -> Rejection | None:
+    """R_SCENARIO_SHAPE or R_SCENARIO_VIOLATION if the scenario is not a scenario of the race, or None.
+
+    A single scenario proves no bound, but it proves that the race allows what happens in it, as the
+    counterexample of a threshold does (SPEC.md section 7).
+    """
+    return next(_single_scenario_rejections(race, scenario), None)
+
+
+def _single_scenario_rejections(race: Race, scenario: Scenario) -> Iterator[Rejection]:
+    # Lazy like the certificate checks: values are looked up only once the shape is known to be right.
+    yield from _scenario_shape(race, "scenario", scenario)
+    yield from _scenario_violation(race, "scenario", scenario)
+
+
 def _rejections(race: Race, certificate: Certificate) -> Iterator[Rejection]:
     if certificate.query != race.query:
         yield Rejection(

@@ -24,7 +24,7 @@ from finishproof.domain.certificate import (
 from finishproof.domain.certify import certify
 from finishproof.domain.model import Interval, MeasurementKind, Query, Race, Scenario, Side, Step, Verdict
 from finishproof.domain.solver import solve
-from finishproof.domain.verifier import Reason, Rejection, verify
+from finishproof.domain.verifier import Reason, Rejection, verify, verify_scenario
 
 from .races import clock, limit_race, observation, photo_finish, race, sync
 
@@ -584,3 +584,45 @@ def test_a_chain_longer_than_a_certificate_file_can_hold_is_checked_within_1_sec
     found = verified_within_1_second(race_, with_chains(valid, upper=long_chain[:-1]))
     assert found is not None
     assert found.reason is Reason.R_BROKEN_CHAIN
+
+
+# A scenario on its own, as the counterexample of a threshold is checked (section 7)
+
+
+def test_a_scenario_on_its_own_that_satisfies_every_measurement_is_accepted() -> None:
+    assert verify_scenario(photo_finish(-2, 2), LOWER_SCENARIO_K2) is None
+    assert verify_scenario(photo_finish(-3, 3), TIED_SCENARIO_K3) is None
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param(scenario({"left": 2}, {"A": 10003, "B": 10004}), id="clock missing"),
+        pytest.param(scenario({"left": 2, "right": 0}, {"A": 10003}), id="event missing"),
+        pytest.param(scenario({"left": 2, "right": 0, "far": 0}, {"A": 10003, "B": 10004}), id="extra clock"),
+        pytest.param(
+            scenario({"left": 2, "right": 0}, {"A": 10003, "B": 10004, "left": 0}), id="clock as event"
+        ),
+    ],
+)
+def test_a_scenario_on_its_own_that_does_not_name_exactly_the_clocks_and_events_is_rejected_for_its_shape(
+    changed: Scenario,
+) -> None:
+    found = verify_scenario(photo_finish(-2, 2), changed)
+    assert found is not None
+    assert found.reason is Reason.R_SCENARIO_SHAPE
+
+
+def test_a_scenario_on_its_own_that_breaks_the_sync_is_rejected_as_a_violation_with_its_numbers() -> None:
+    # C(right) - C(left) = -1 - 2 = -3 lies outside the range [-2, 2] of s1; every other measurement holds.
+    found = verify_scenario(photo_finish(-2, 2), TIED_SCENARIO_K3)
+    assert found is not None
+    assert found.reason is Reason.R_SCENARIO_VIOLATION
+    assert {-3, -2, 2} <= numbers(found.detail)
+
+
+def test_a_scenario_on_its_own_of_the_wrong_shape_is_rejected_for_its_shape_before_any_violation() -> None:
+    # Without B the scenario cannot be evaluated, and C(left) = 9 breaks the clock left as well.
+    found = verify_scenario(photo_finish(-2, 2), scenario({"left": 9, "right": 0}, {"A": 10003}))
+    assert found is not None
+    assert found.reason is Reason.R_SCENARIO_SHAPE

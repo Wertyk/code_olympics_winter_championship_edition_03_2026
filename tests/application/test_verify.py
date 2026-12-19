@@ -1,7 +1,8 @@
 """The use case verify: a certificate checked against a race, possibly under an assumption about one sync.
 
 Expected answers come from SPEC.md sections 5.4, 6.1, 7 and 8. The race of the last example of section 7 is
-written out below; the range of its sync is not given there, and `--assume` replaces it anyway.
+written out in tests/domain/races.py; the range of its sync is not given there, and `--assume` replaces it
+anyway.
 """
 
 from __future__ import annotations
@@ -14,23 +15,10 @@ from finishproof.application.assumption import Assumption
 from finishproof.application.audit import audit
 from finishproof.application.verify import VerifyReport, verify
 from finishproof.domain.certificate import ConflictCertificate, ProvenCertificate
-from finishproof.domain.model import Interval, Race, UnknownSyncError, Verdict
+from finishproof.domain.model import Interval, UnknownSyncError, Verdict
 from finishproof.domain.verifier import Reason
 
-from ..domain.races import clock, observation, photo_finish, race, sync
-
-
-def late_right_clock() -> Race:
-    """Section 7: C(left) in [0, 0], C(right) in [-6, -3], A at 10000 and B at 10007 with errors 1.
-
-    gap = 7 + C(right) - C(left) + (error of B - error of A). With s1 at [-k, k], C(right) >= -k, so a
-    scenario needs k >= 3 and the gap is [5 - min(k, 6), 6]: A is proven up to k = 4 and not at k = 5.
-    """
-    return race(
-        [clock("left", 0, 0), clock("right", -6, -3)],
-        [observation("o1", "A", "left", 10000, 1), observation("o2", "B", "right", 10007, 1)],
-        [sync("s1", "left", "right", -100, 100)],
-    )
+from ..domain.races import late_right_clock, photo_finish
 
 
 def test_the_certificate_of_the_audit_is_verified_and_the_report_names_its_verdict() -> None:

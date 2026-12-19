@@ -363,7 +363,7 @@ Each part of the answer has its own evidence:
 | `NEVER` | `null` | `null` | number | `smallest_consistent_k` | `null` |
 | `INCONSISTENT` | `null` | `null` | `null` | `K` | `null` |
 
-- The counterexample is a scenario at `k + 1` in which the winner does not win.
+- The counterexample is a scenario at `k + 1` in which the winner does not win. Its `gap` is the gap of that scenario.
 - When `smallest_consistent_k` is a positive number `m`, a conflict certificate for the race at `m - 1` shows that nothing
   smaller is consistent. Otherwise this certificate is `null`.
 

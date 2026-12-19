@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 
 from finishproof.domain.model import Clock, Interval, Observation, Query, Race, Sync
 
@@ -34,6 +35,68 @@ def photo_finish(sync_lo: int = -4, sync_hi: int = 4) -> Race:
         [clock("left", -2, 2), clock("right", -2, 2)],
         [observation("o1", "A", "left", 10000, 1), observation("o2", "B", "right", 10005, 1)],
         [sync("s1", "left", "right", sync_lo, sync_hi)],
+    )
+
+
+def photo_finish_with_b_at_10001() -> Race:
+    """Section 7: the race of section 6.1 with B read at 10001. Without s1 the gap is 1 + [-4, 4] + [-2, 2],
+    and at k = 0 it is 1 + [-2, 2] = [-1, 3]."""
+    base = photo_finish()
+    first, second = base.observations
+    return replace(base, observations=(first, replace(second, reading=10001)))
+
+
+def photo_finish_with_second_sync(source: str, target: str, lo: int, hi: int) -> Race:
+    """The race of section 3 with another sync s2 between its two clocks."""
+    base = photo_finish()
+    return replace(base, syncs=(*base.syncs, sync("s2", source, target, lo, hi)))
+
+
+def late_right_clock() -> Race:
+    """Section 7: C(left) in [0, 0], C(right) in [-6, -3], A at 10000 and B at 10007 with errors 1.
+
+    gap = 7 + C(right) - C(left) + (error of B - error of A). With s1 at [-k, k], C(right) >= -k, so a
+    scenario needs k >= 3 and the gap is [5 - min(k, 6), 6]: A is proven up to k = 4 and not at k = 5.
+    """
+    return race(
+        [clock("left", 0, 0), clock("right", -6, -3)],
+        [observation("o1", "A", "left", 10000, 1), observation("o2", "B", "right", 10007, 1)],
+        [sync("s1", "left", "right", -100, 100)],
+    )
+
+
+def shared_clock(
+    correction: tuple[int, int] = (-50, 50), spare: tuple[int, int] = (-50, 50), reading_of_b: int = 10005
+) -> Race:
+    """Section 6.2 with a second clock that observes nothing and a sync s1 to it.
+
+    Both events are read by the clock `shared`, so its correction cancels and the gap is
+    reading_of_b - 10000 + [-2, 2], whatever s1 allows. s1 needs k >= C(spare) - C(shared) for some
+    corrections in the two intervals.
+    """
+    return race(
+        [clock("shared", *correction), clock("spare", *spare)],
+        [
+            observation("o1", "A", "shared", 10000, 1),
+            observation("o2", "B", "shared", reading_of_b, 1),
+        ],
+        [sync("s1", "shared", "spare", -1, 1)],
+    )
+
+
+def extreme_race() -> Race:
+    """C(left) in [-1000000000000, -999999999999] and C(right) in [999999999999, 1000000000000], A read by
+    left at 1000000000000 and B by right at -1000000000000, without error.
+
+    T(A) = 10**12 + C(left) lies in [0, 1] and T(B) = -10**12 + C(right) in [-1, 0], and
+    gap = (C(right) - C(left)) - 2 * 10**12 with C(right) - C(left) in [2 * 10**12 - 2, 2 * 10**12].
+    With s1 at [-k, k] a scenario needs k >= 1999999999998, and the gap is [-2, k - 2 * 10**12] up to
+    k = 2 * 10**12: B is proven for k up to 1999999999999 and not at 2000000000000.
+    """
+    return race(
+        [clock("left", -LIMIT, -LIMIT + 1), clock("right", LIMIT - 1, LIMIT)],
+        [observation("o1", "A", "left", LIMIT, 0), observation("o2", "B", "right", -LIMIT, 0)],
+        [sync("s1", "left", "right", -LIMIT, LIMIT)],
     )
 
 
