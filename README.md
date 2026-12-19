@@ -33,7 +33,7 @@ Check it against the original race.
 
 ```console
 $ PYTHONPATH=src python3 -m finishproof verify examples/photo_finish.json proof.json
-VERIFIED  The certificate proves that A or B may have won (UNDECIDED).
+VERIFIED  A or B may have won, and the certificate proves it (UNDECIDED).
 Checked the query, both chains, the scenarios and the verdict.
 ```
 
@@ -65,8 +65,8 @@ Lower bound (ms)
 
 ```console
 $ PYTHONPATH=src python3 -m finishproof threshold examples/photo_finish.json --sync s1
-AT_MOST  A is certain to win if sync s1 holds within 2 ms.
-At k = 2 ms   A_PROVEN, gap [1, 9] ms
+AT_MOST  A wins whenever sync s1 holds within 2 ms.
+At k = 2 ms   A won (A_PROVEN), gap [1, 9] ms
 At k = 3 ms   A tie is possible (gap 0 ms)
 ```
 
@@ -127,7 +127,7 @@ race ──→ solver ──→ certificate ──→ verifier ──→ verdict
 
 ## How the tests earn trust
 
-Pytest collects **1,463 tests**, including **76 edge cases** and **15 guards** that inject faults.
+Pytest collects **1,478 tests**, including **83 edge cases** and **17 guards**.
 A brute-force oracle checks at least **2,000 distinct audit races** and **1,000 distinct threshold cases**.
 See [the tests behind each claim](TESTING.md).
 
@@ -146,7 +146,7 @@ Expected results came from the specification, hand calculations and a brute-forc
 before the solver by a separate session that had never seen it. DeepSeek suggested hostile inputs.
 Some notes guess error codes. The tests take their expected results from SPEC.md.
 
-OpenAI Codex (gpt-6.3-astra) reviewed each finished milestone once. Each review used a fresh session
-that had written none of the code.
+OpenAI Codex (gpt-6.3-astra) reviewed each milestone once and the whole project once at the end.
+Each review used a fresh session that had written none of the code.
 
 Video: to be added

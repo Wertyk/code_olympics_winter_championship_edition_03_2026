@@ -46,15 +46,15 @@ for empty, malformed, huge and ambiguous inputs, including the exit code rules.
   pairs a race with a sync. The oracle tries every limit until that sync stops restricting the clocks.
 - **Algebra.** Swapping the query sends [lower, upper] to [−upper, −lower]. Adding the same offset to
   every reading preserves the gap. These checks also work when enumeration would be too expensive.
-- **Forgery.** Change a step, bound, witness or verdict. Check the first applicable rejection, including
-  competing faults. Alternative valid chains must still pass. A negative path must close to prove a conflict.
-- **Fault injection.** The **15 guards** include a self-test. Only a failure in the check counts.
+- **Forgery.** Check all 11 rejection reasons through the CLI and the first reason for competing faults.
+  M-24 checks accepted edits by enumeration and by following the evidence, including repeated steps.
+- **Fault injection.** The **17 guards** include a self-test. Only a failure in the check counts.
   Run them with `python3 run_tests.py tests/test_guards.py`.
 
 ## Mutation results
 
 On 2026-12-19, mutmut 3.10.0 ran on CPython 3.15.3 on macOS with an empty mutation cache.
-The run used **372 in-process tests** on **6 domain modules**. A kill means at least one test
+The run used **374 in-process tests** on **6 domain modules**. A kill means at least one test
 failed after the change. Timeouts count separately.
 
 | Domain module | Made | Killed | Survived | Timed out |
@@ -85,7 +85,7 @@ The [complete register](docs/mutants.md) lists each survivor and timeout with it
 `python3 run_tests.py --mutation` installs the pinned dependencies into `.mutation-venv`. It selects
 `tests/domain` except for the subprocess checks of hash seeds and certificate imports. Both still run
 in the full suite. After the opening notice, results appear at the end. The recorded run took
-79 seconds with dependencies installed. Start without `mutants/` to avoid reusing cached results.
+80 seconds with dependencies installed. Start without `mutants/` to avoid reusing cached results.
 
 On macOS or Linux, inspect the counts and an individual change with
 
