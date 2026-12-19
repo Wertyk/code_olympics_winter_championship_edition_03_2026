@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from .support import CALIBRATED, EXAMPLES, PHOTO, ROOT, Document, changed, command, encoded
+from .support import CALIBRATED, EXAMPLES, PHOTO, ROOT, Document, captured_command, changed, command, encoded
 
 
 def same_names() -> bytes:
@@ -93,6 +93,32 @@ def check_evidence(data: bytes, proof: Document, k: int, path: Path) -> None:
 
 
 K = 2_000_000_000_000
+
+
+@pytest.mark.parametrize("winner", [pytest.param("X" * 64, id="A-19")])
+def test_winner_alias_is_unambiguous(winner: str) -> None:
+    race = json.loads(CALIBRATED.read_bytes())
+    race["query"] = [winner, "A"]
+    for observation, event in zip(race["observations"], race["query"]):
+        observation["event"] = event
+    reply = captured_command(["audit", "-"], encoded(race))
+    assert reply.code == 0 and not reply.err
+    assert reply.out.startswith("A_PROVEN  #A won")
+    assert f"#A = {winner}" in reply.out and "#B = A" in reply.out
+    assert "T(#A) - T(#B) <= -1" in reply.out
+
+
+@pytest.mark.parametrize(
+    ("k", "verdict", "gap"),
+    [
+        pytest.param(0, "A_PROVEN", [3, 7], id="A-20"),
+        pytest.param(K, "UNDECIDED", [-1, 11], id="A-21"),
+    ],
+)
+def test_assume_accepts_limits(k: int, verdict: str, gap: list[int]) -> None:
+    answer = command("audit", PHOTO, "--assume", f"s1={k}").answer()
+    assert answer["assume"] == {"sync": "s1", "k": k}
+    assert (answer["verdict"], answer["gap"]) == (verdict, gap)
 
 
 @pytest.mark.parametrize(

@@ -18,6 +18,7 @@ Audit and threshold exit 3 for inconsistent measurements. Other answers exit 0.
 | E-07 | Empty certificate after a valid race | `E_EMPTY` §3.3 | `test_proof_input_error` |
 | E-08 | No command | Exit 2 §8 | `test_usage_error` |
 | E-09 | Valid scenarios but an empty lower chain | `R_BROKEN_CHAIN` §5.4 | `test_proof_rejected` |
+| E-10 | Conflict certificate with an empty conflict | `R_OPEN_CYCLE` §5.4 | `test_proof_rejected` |
 
 ## Malformed
 
@@ -47,6 +48,10 @@ Audit and threshold exit 3 for inconsistent measurements. Other answers exit 0.
 | M-22 | Random text and bytes | Exit 0, 2 or 3 §8 | `test_fuzz_never_crashes` |
 | M-23 | Damage generated races | Exit 0, 2 or 3 §8 | `test_fuzz_never_crashes` |
 | M-24 | Damage both proof variants | Exit 0, 2 or 4 §8 | `test_fuzz_never_crashes` |
+| M-25 | Give `--assume` twice | Exit 2 §8 | `test_usage_error` |
+| M-26 | Replace race via `-`, `/dev/stdin`, `/dev/fd/0` | `E_IO` §8 | `test_redirected_race_is_preserved` |
+| M-27 | Second object after a pause on non-blocking stdin | `E_JSON` §3.2 | `test_verify_waits_for_eof` |
+| M-28 | Unknown sync and absent certificate | `E_REFERENCE` §3.3 | `test_assumption_precedes_proof` |
 
 ## Huge
 
@@ -101,3 +106,6 @@ the input reach the field check and the verifier, respectively.
 | A-16 | First consistent at 3, first tie at 5 | `AT_MOST` 4 §7 | `test_threshold_evidence` |
 | A-17 | Lead and both errors equal 1 ms | `NEVER` §7 | `test_threshold_evidence` |
 | A-18 | Another sync still contradicts the clocks | `INCONSISTENT` §7 | `test_threshold_evidence` |
+| A-19 | 64-character winner, loser A | `A_PROVEN` §4, §6.1 | `test_winner_alias_is_unambiguous` |
+| A-20 | `--assume s1=0` | `A_PROVEN` [3, 7] §6.1, §8 | `test_assume_accepts_limits` |
+| A-21 | `--assume s1=2000000000000` | `UNDECIDED` [−1, 11] §6.1, §8 | `test_assume_accepts_limits` |

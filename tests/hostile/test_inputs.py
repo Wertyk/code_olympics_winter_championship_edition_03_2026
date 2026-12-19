@@ -1,11 +1,15 @@
 """Read failures, validation order, and the boundary between bad input and a rejected proof."""
 
 import json
+import os
+import subprocess
+import sys
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
 
-from .support import CALIBRATED, PHOTO, PROOF, changed, command, encoded
+from .support import CALIBRATED, PHOTO, PROOF, ROOT, Reply, changed, command, encoded
 
 
 def reading(token: bytes) -> bytes:
@@ -63,6 +67,7 @@ def test_reading_error(tokens: tuple[bytes, ...], error: str) -> None:
         pytest.param((), id="E-08"),
         pytest.param(("verify", "-", "-"), id="M-16"),
         pytest.param(("audit", PHOTO, "--proof", "-"), id="M-17"),
+        pytest.param(("audit", PHOTO, "--assume", "s1=0", "--assume", "s1=3"), id="M-25"),
     ],
 )
 def test_usage_error(args: tuple[str | Path, ...]) -> None:
@@ -81,6 +86,57 @@ def test_proof_preserves_race(destination: str, tmp_path: Path) -> None:
     race.write_bytes(PHOTO.read_bytes())
     command("audit", race, "--proof", race).error("E_IO")
     assert race.read_bytes() == PHOTO.read_bytes()
+
+
+@pytest.mark.parametrize("destination", [pytest.param("redirected.json", id="M-26")])
+def test_redirected_race_is_preserved(destination: str, tmp_path: Path) -> None:
+    race = tmp_path / destination
+    data = PHOTO.read_bytes()
+    race.write_bytes(data)
+    for source in ("-", "/dev/stdin", "/dev/fd/0"):
+        if source != "-" and not os.path.lexists(source):
+            continue
+        with race.open("rb") as stream:
+            result = subprocess.run(
+                [sys.executable, "-m", "finishproof", "audit", source, "--proof", race],
+                env={**os.environ, "PYTHONPATH": str(ROOT / "src")}, stdin=stream,
+                capture_output=True, timeout=5,
+            )
+        assert race.read_bytes() == data, source
+        assert result.returncode == 2 and result.stdout == b""
+        assert result.stderr.startswith(b"error[E_IO]")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a non-blocking POSIX pipe")
+@pytest.mark.parametrize("tail", [pytest.param(b"{}", id="M-27")])
+def test_verify_waits_for_eof(tail: bytes) -> None:
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as source, os.fdopen(writer, "wb", buffering=0) as sink:
+        os.set_blocking(reader, False)
+        sink.write(PROOF.read_bytes())
+        with subprocess.Popen(
+            [sys.executable, "-m", "finishproof", "verify", CALIBRATED, "-"],
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")}, stdin=source,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as process:
+            # Keep the pipe open after a complete, valid certificate.
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=1)
+            sink.write(tail)
+            sink.close()
+            out, err = process.communicate(timeout=5)
+        assert not os.get_blocking(reader)
+    assert not out
+    Reply(process.returncode, out.decode("ascii"), err.decode("ascii")).error("E_JSON")
+
+
+@pytest.mark.parametrize("assumption", [pytest.param("absent=2", id="M-28")])
+def test_assumption_precedes_proof(assumption: str, tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
+    command("verify", "-", missing, "--assume", assumption, data=b"{}").error("E_FIELD")
+    reply = command("verify", PHOTO, missing, "--assume", assumption)
+    reply.error("E_REFERENCE")
+    assert " --assume:" in reply.err
 
 
 @pytest.mark.parametrize("sync", [pytest.param("left", id="M-20")])
@@ -106,6 +162,10 @@ def test_proof_input_error(data: bytes, error: str) -> None:
     ("data", "reason"),
     [
         pytest.param(changed(PROOF, [], "chains", "lower"), "R_BROKEN_CHAIN", id="E-09"),
+        pytest.param(
+            encoded({"version": 1, "query": ["A", "B"], "verdict": "INCONSISTENT", "conflict": []}),
+            "R_OPEN_CYCLE", id="E-10",
+        ),
         pytest.param(changed(PROOF, 0, "scenarios", "lower", "times", "X"), "R_SCENARIO_SHAPE", id="A-03"),
         pytest.param(changed(PROOF, ["B", "A"], "query"), "R_QUERY", id="A-04"),
     ],
