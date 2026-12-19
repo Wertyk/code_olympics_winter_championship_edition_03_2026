@@ -8,8 +8,10 @@ from __future__ import annotations
 import io
 import json
 import os
+import select
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -176,15 +178,19 @@ def test_a_named_pipe_that_nobody_writes_is_empty_and_not_a_hang(tmp_path: Path)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
-def test_a_pipe_with_a_writer_that_never_finishes_is_an_io_error(tmp_path: Path) -> None:
+def test_a_named_pipe_waits_for_the_second_half_of_the_document(tmp_path: Path) -> None:
     pipe = tmp_path / "pipe"
     os.mkfifo(pipe)
     # Keep a reader open so the writer can connect before the child starts.
     reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
     try:
-        with pipe.open("wb", buffering=0) as writer:
-            writer.write(b"{}")
-            assert code_in_child(str(pipe), timeout=3) == "E_IO"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with pipe.open("wb", buffering=0) as writer:
+                writer.write(b'{"x"')
+                result = pool.submit(code_in_child, str(pipe), timeout=5)
+                select.poll().poll(300)
+                writer.write(b':42}')
+            assert result.result() == ""
     finally:
         os.close(reader)
 

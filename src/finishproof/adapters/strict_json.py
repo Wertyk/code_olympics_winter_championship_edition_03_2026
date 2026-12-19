@@ -68,13 +68,15 @@ def read_input(name: FileName, limit: int, stdin: BinaryIO | None = None) -> byt
                 raise OSError("standard input is not available")
             return _read_stream(stream, limit)
         with open(name, "rb", buffering=0, opener=_open_nonblocking) as source:
+            # Opening must not wait for a missing writer. Reads must wait between writes.
+            if hasattr(os, "O_NONBLOCK"):
+                os.set_blocking(source.fileno(), True)
             return _read_stream(source, limit)
     except (OSError, ValueError) as error:
         raise InputError(ErrorCode.IO, name, _why_not_opened(error)) from None
 
 
 def _open_nonblocking(name: str, flags: int) -> int:
-    # A named pipe can block both at open and after a writer sends only part of a document.
     return os.open(name, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0))
 
 
