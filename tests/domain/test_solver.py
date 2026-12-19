@@ -1,8 +1,8 @@
 """Exact bounds of the gap, the scenarios that reach them, and conflicts.
 
 Expected gaps come from SPEC.md section 6. Chains are followed with the tables of section 5.1 and scenarios
-are checked with the inequalities of section 2, both written out below, so that no check relies on the
-constraint graph that the solver uses.
+are checked with the inequalities of section 2, both written out in tests/evidence.py, so that no check
+relies on the constraint graph that the solver uses.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,6 +22,7 @@ from hypothesis import strategies as st
 from finishproof.domain.model import MeasurementKind, Query, Race, Scenario, Side, Step
 from finishproof.domain.solver import Conflict, Solution, solve
 
+from ..evidence import C, T, assert_proves, assert_reaches, closed_weight, walk, weights
 from .races import LIMIT, LIMIT_CLOCKS, clock, limit_race, observation, photo_finish, race, sync
 
 CLOCK, OBSERVATION, SYNC = MeasurementKind.CLOCK, MeasurementKind.OBSERVATION, MeasurementKind.SYNC
@@ -33,110 +33,8 @@ ROOT = Path(__file__).resolve().parents[2]
 REPRODUCIBLE = settings(derandomize=True, database=None, deadline=None, max_examples=400)
 
 
-# Steps and chains, from the tables of SPEC.md section 5.1.
-# A node is ("ZERO", ""), ("C", clock) or ("T", event).
-
-Node = tuple[str, str]
-ZERO: Node = ("ZERO", "")
-
-
-def C(clock_id: str) -> Node:
-    return ("C", clock_id)
-
-
-def T(event: str) -> Node:
-    return ("T", event)
-
-
-def measurement(race_: Race, kind: MeasurementKind, id_: str) -> tuple[Node, Node, int, int]:
-    """x, y, lo and hi of the measurement lo <= y - x <= hi."""
-    if kind is CLOCK:
-        (measured,) = [one for one in race_.clocks if one.id == id_]
-        return ZERO, C(measured.id), measured.correction.lo, measured.correction.hi
-    if kind is OBSERVATION:
-        (seen,) = [one for one in race_.observations if one.id == id_]
-        return C(seen.clock), T(seen.event), seen.reading - seen.error, seen.reading + seen.error
-    (synced,) = [one for one in race_.syncs if one.id == id_]
-    return C(synced.source), C(synced.target), synced.range.lo, synced.range.hi
-
-
-def inequality(race_: Race, step: Step) -> tuple[Node, Node, int]:
-    """Where a step goes from, where it goes to, and its weight."""
-    x, y, lo, hi = measurement(race_, step.kind, step.id)
-    return (x, y, hi) if step.side is UPPER else (y, x, -lo)
-
-
-def weights(race_: Race, chain: Sequence[Step]) -> list[int]:
-    return [inequality(race_, step)[2] for step in chain]
-
-
-def walk(race_: Race, chain: Sequence[Step]) -> tuple[list[Node], int]:
-    """The nodes that a chain visits and its total weight. Each step starts where the previous one ended."""
-    assert len(chain) > 0, "a chain is never empty"
-    nodes = [inequality(race_, chain[0])[0]]
-    total = 0
-    for step in chain:
-        start, end, weight = inequality(race_, step)
-        assert start == nodes[-1], f"{step} does not start where the previous step ended"
-        nodes.append(end)
-        total += weight
-    return nodes, total
-
-
-def assert_proves(race_: Race, chain: Sequence[Step], start: Node, end: Node, weight: int) -> None:
-    """The chain is a path from start to end that visits no node twice and proves end - start <= weight."""
-    nodes, total = walk(race_, chain)
-    assert (nodes[0], nodes[-1]) == (start, end)
-    assert len(set(nodes)) == len(nodes), "a chain visits no node twice"
-    assert total == weight
-
-
 def conflict_weight(race_: Race, conflict: Conflict) -> int:
-    """Check that the conflict is a closed path of negative weight that passes no node twice; return it."""
-    nodes, total = walk(race_, conflict.chain)
-    assert nodes[0] == nodes[-1], "a conflict ends where it starts"
-    assert len(set(nodes[1:])) == len(nodes) - 1, "a conflict visits no other node twice"
-    assert total < 0
-    return total
-
-
-# Scenarios, from the inequalities of SPEC.md section 2.
-
-
-def broken_measurements(race_: Race, scenario: Scenario) -> list[str]:
-    corrections, times = scenario.corrections, scenario.times
-    broken = [
-        measured.id
-        for measured in race_.clocks
-        if not measured.correction.lo <= corrections[measured.id] <= measured.correction.hi
-    ]
-    broken += [
-        seen.id
-        for seen in race_.observations
-        if not seen.reading - seen.error
-        <= times[seen.event] - corrections[seen.clock]
-        <= seen.reading + seen.error
-    ]
-    broken += [
-        synced.id
-        for synced in race_.syncs
-        if not synced.range.lo <= corrections[synced.target] - corrections[synced.source] <= synced.range.hi
-    ]
-    return broken
-
-
-def gap_of(race_: Race, scenario: Scenario) -> int:
-    return scenario.times[race_.query.second] - scenario.times[race_.query.first]
-
-
-def assert_reaches(race_: Race, scenario: Scenario, gap: int) -> None:
-    """The scenario names every clock and every event and nothing else, holds, and has this gap."""
-    assert set(scenario.corrections) == {measured.id for measured in race_.clocks}
-    assert set(scenario.times) == {seen.event for seen in race_.observations}
-    values = [*scenario.corrections.values(), *scenario.times.values()]
-    assert all(type(value) is int for value in values)
-    assert broken_measurements(race_, scenario) == []
-    assert gap_of(race_, scenario) == gap
+    return closed_weight(race_, conflict.chain)
 
 
 def assert_proven(race_: Race, solution: Solution) -> None:
@@ -430,6 +328,75 @@ def test_the_race_built_for_the_limits_is_at_the_limits(contradiction: bool) -> 
     assert len(race_.clocks) + len({seen.event for seen in race_.observations}) == 64
     assert len(race_.clocks) + len(race_.observations) + len(race_.syncs) == 256
     assert max(abs(number) for number in numbers_of(race_)) == LIMIT
+
+
+# Distances beyond the largest difference of two corrections. The races at the limits above are built around
+# one scenario, so their large numbers cancel and every distance stays small.
+
+FAR = LIMIT
+# p is fixed at FAR and q at -FAR, and each reads its event at its own correction without error, so
+# T(A) = FAR + FAR and T(B) = -FAR - FAR. The race is a line T(A) - C(p) - ZERO - C(q) - T(B), so each of
+# these is the only path between the two events.
+TOWARDS_B = (
+    Step(OBSERVATION, "a", LOWER),
+    Step(CLOCK, "p", LOWER),
+    Step(CLOCK, "q", UPPER),
+    Step(OBSERVATION, "b", UPPER),
+)
+TOWARDS_A = (
+    Step(OBSERVATION, "b", LOWER),
+    Step(CLOCK, "q", LOWER),
+    Step(CLOCK, "p", UPPER),
+    Step(OBSERVATION, "a", UPPER),
+)
+
+
+def far_apart(query: tuple[str, str]) -> Race:
+    return race(
+        [clock("p", FAR, FAR), clock("q", -FAR, -FAR)],
+        [observation("a", "A", "p", FAR, 0), observation("b", "B", "q", -FAR, 0)],
+        query=query,
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "gap", "lower_chain", "upper_chain"),
+    [
+        pytest.param(("A", "B"), -4 * FAR, TOWARDS_A, TOWARDS_B, id="B first"),
+        pytest.param(("B", "A"), 4 * FAR, TOWARDS_B, TOWARDS_A, id="A first"),
+    ],
+)
+def test_events_4_000_000_000_000_apart_give_exactly_that_gap(
+    query: tuple[str, str], gap: int, lower_chain: tuple[Step, ...], upper_chain: tuple[Step, ...]
+) -> None:
+    race_ = far_apart(query)
+    solution = solved(race_)
+    assert (solution.lower, solution.upper) == (gap, gap)
+    assert solution.lower_chain == lower_chain
+    assert solution.upper_chain == upper_chain
+    assert weights(race_, TOWARDS_B) == [-FAR, -FAR, -FAR, -FAR]
+    assert weights(race_, TOWARDS_A) == [FAR, FAR, FAR, FAR]
+    only = Scenario({"p": FAR, "q": -FAR}, {"A": 2 * FAR, "B": -2 * FAR})
+    assert solution.lower_scenario == solution.upper_scenario == only
+    assert solution.tie_scenario is None
+
+
+def test_errors_and_corrections_of_1_000_000_000_000_give_a_gap_from_minus_2_to_6_times_that() -> None:
+    # gap = (T(B) - C(q)) + C(q) - C(p) - (T(A) - C(p)), where T(B) - C(q) lies in [0, 2 FAR], each correction
+    # in [-FAR, FAR] and T(A) - C(p) in [-2 FAR, 0]. Each bound is reached only with every part at its end.
+    race_ = race(
+        [clock("p", -FAR, FAR), clock("q", -FAR, FAR)],
+        [observation("a", "A", "p", -FAR, FAR), observation("b", "B", "q", FAR, FAR)],
+    )
+    solution = solved(race_)
+    assert (solution.lower, solution.upper) == (-2 * FAR, 6 * FAR)
+    assert solution.upper_chain == TOWARDS_B
+    assert weights(race_, solution.upper_chain) == [2 * FAR, FAR, FAR, 2 * FAR]
+    assert solution.lower_chain == TOWARDS_A
+    assert weights(race_, solution.lower_chain) == [0, FAR, FAR, 0]
+    assert solution.upper_scenario == Scenario({"p": -FAR, "q": FAR}, {"A": -3 * FAR, "B": 3 * FAR})
+    assert solution.lower_scenario == Scenario({"p": FAR, "q": -FAR}, {"A": FAR, "B": -FAR})
+    assert solution.tie_scenario is not None
 
 
 def solve_timed(race_: Race) -> Solution | Conflict:

@@ -19,6 +19,7 @@ from finishproof.domain.model import (
     Race,
     RaceRule,
     RaceRuleError,
+    Scenario,
     Side,
     Sync,
     UnknownSyncError,
@@ -87,6 +88,31 @@ def test_lists_given_to_a_race_are_kept_as_tuples_so_they_cannot_change_later() 
     assert built.clocks == (clock("c", 0, 0),)
     assert isinstance(built.observations, tuple)
     assert isinstance(built.syncs, tuple)
+
+
+def test_the_mappings_of_a_scenario_cannot_be_changed() -> None:
+    scenario = Scenario({"left": 2, "right": 0}, {"A": 10003, "B": 10004})
+    with pytest.raises(TypeError):
+        scenario.times["B"] = 0  # type: ignore[index]
+    with pytest.raises(TypeError):
+        scenario.corrections["extra"] = 1  # type: ignore[index]
+    with pytest.raises(TypeError):
+        del scenario.times["A"]  # type: ignore[attr-defined]
+    assert scenario == Scenario({"left": 2, "right": 0}, {"A": 10003, "B": 10004})
+
+
+def test_a_scenario_keeps_a_copy_of_the_dictionaries_passed_in() -> None:
+    corrections, times = {"left": 2, "right": 0}, {"A": 10003, "B": 10004}
+    scenario = Scenario(corrections, times)
+    corrections["left"] = 99
+    times["C"] = 5
+    assert dict(scenario.corrections) == {"left": 2, "right": 0}
+    assert dict(scenario.times) == {"A": 10003, "B": 10004}
+
+
+def test_scenarios_with_the_same_values_are_equal_whatever_mapping_they_were_given() -> None:
+    assert Scenario({"c": 1}, {"A": 2}) == Scenario(Scenario({"c": 1}, {"A": 2}).corrections, {"A": 2})
+    assert Scenario({"c": 1}, {"A": 2}) != Scenario({"c": 1}, {"A": 3})
 
 
 def test_events_are_the_distinct_observed_names_in_order_of_appearance() -> None:

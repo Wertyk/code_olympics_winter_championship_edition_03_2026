@@ -43,6 +43,7 @@ DOMAIN_STANDARD_MODULES = frozenset(
         "collections.abc",
         "functools",
         "itertools",
+        "types",
         "__future__",
     }
 )

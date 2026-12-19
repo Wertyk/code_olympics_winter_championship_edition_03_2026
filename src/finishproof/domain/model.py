@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
+from types import MappingProxyType
 
 Location = tuple[str | int, ...]
 
@@ -57,8 +58,16 @@ class Query:
 
 @dataclass(frozen=True, slots=True)
 class Scenario:
+    """Corrections by clock and event times by event."""
+
     corrections: Mapping[str, int]
     times: Mapping[str, int]
+
+    def __post_init__(self) -> None:
+        # Read-only copies: neither whoever receives the scenario nor whoever built it from a dictionary can
+        # change it afterwards, so a finished report stays as it was checked.
+        object.__setattr__(self, "corrections", MappingProxyType(dict(self.corrections)))
+        object.__setattr__(self, "times", MappingProxyType(dict(self.times)))
 
 
 class Verdict(Enum):

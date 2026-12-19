@@ -69,13 +69,12 @@ def solve(race: Race) -> Solution | Conflict:
     steps = tuple(edge.step for edge in edges)
     first, second = position[time_of(race.query.first)], position[time_of(race.query.second)]
 
-    # Every node is connected with ZERO in both directions, so a negative cycle is reachable from any source.
     from_first = _shortest_paths(len(nodes), arcs, first)
     if isinstance(from_first, _Cycle):
         return _conflict(arcs, steps, from_first)
-    from_second = _shortest_paths(len(nodes), arcs, second)
-    if isinstance(from_second, _Cycle):
-        return _conflict(arcs, steps, from_second)
+    # Every node is connected with ZERO in both directions, so a negative cycle would be reachable from T(A)
+    # too, and the run from there would have found it. Without one, the passes alone settle every distance.
+    from_second = _settle(len(nodes), arcs, second)
     # T(A) = T(B) as two arcs of weight 0. They are not measurements, so no chain is ever taken from this run.
     tied = _shortest_paths(len(nodes), arcs + ((first, second, 0), (second, first, 0)), first)
     return Solution(
@@ -95,18 +94,24 @@ def _nodes(race: Race) -> tuple[Node, ...]:
 
 
 def _shortest_paths(node_count: int, arcs: Sequence[_Arc], source: int) -> _Paths | _Cycle:
+    """The shortest distances from the source, or a negative cycle that can be reached from it."""
+    paths = _settle(node_count, arcs, source)
+    for index, arc in enumerate(arcs):
+        if _offer(paths.distance, arc) is not None:
+            return _Cycle(_cycle_before(arcs, {**paths.via, arc[1]: index}, arc[1], node_count))
+    return paths
+
+
+def _settle(node_count: int, arcs: Sequence[_Arc], source: int) -> _Paths:
+    """The distances after the passes of Bellman-Ford: the shortest ones unless a negative cycle can be
+    reached from the source."""
     distance = {source: 0}
     via: dict[int, int] = {}
     # A path that visits no node twice has at most node_count - 1 arcs, and after pass n no distance exceeds
     # the weight of any path of n arcs or fewer.
     for _ in range(node_count - 1):
         if not _relax_all(arcs, distance, via):
-            return _Paths(distance, via)
-    for index, arc in enumerate(arcs):
-        offered = _offer(distance, arc)
-        if offered is not None:
-            distance[arc[1]], via[arc[1]] = offered, index
-            return _Cycle(_cycle_before(arcs, via, arc[1], node_count))
+            break
     return _Paths(distance, via)
 
 
@@ -136,8 +141,10 @@ def _cycle_before(
 ) -> tuple[int, ...]:
     """The negative cycle that the trail of `via` arcs leading to `lowered` runs into.
 
-    While an arc is the `via` of its end, distance[end] >= distance[start] + weight: it held with equality
-    when the arc was chosen, and afterwards the start can only fall. Two consequences:
+    The `via` of `lowered` is the arc that still offers it a shorter distance, and below that distance counts
+    as the distance of `lowered`. While an arc is the `via` of its end, distance[end] >= distance[start] +
+    weight: it held with equality when the arc was chosen, and afterwards the start can only fall. Two
+    consequences:
 
     - Followed back, the trail never stops at the source. If it did, it would be a path without repeated
       nodes whose weight is at most distance[lowered], yet `lowered` was just pushed below every such path,
