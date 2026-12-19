@@ -42,7 +42,8 @@ def intervals(draw: st.DrawFn) -> list[int]:
 @st.composite
 def race_files(draw: st.DrawFn) -> dict[str, Any]:
     """Up to three clocks, some observing nothing, events outside the query and up to three syncs."""
-    clock_ids = ["p", "q", "r"][: draw(st.integers(1, 3))]
+    names = draw(st.sampled_from([["p", "q", "r"], ["A", "B", "F"]]))
+    clock_ids = names[: draw(st.integers(1, 3))]
     events = ["A", "B", *draw(st.lists(st.sampled_from(["A", "B", "F"]), max_size=3))]
     observations = [
         {

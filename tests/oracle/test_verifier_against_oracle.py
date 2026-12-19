@@ -2,7 +2,8 @@
 
 The solver only supplies valid certificates to start from. Whenever the verifier accepts a certificate that
 was changed, made for another race, forged or drawn at random, the oracle in brute_force.py must confirm the
-verdict and the gap that the certificate claims for the query of the race. Otherwise the verifier was fooled.
+verdict and the gap that the certificate claims for the query of the race. The evidence must also hold by
+the inequalities of sections 2 and 5, even if the answer happens to be right.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from itertools import product
+from random import Random
 from typing import Any, TypeVar
 
 from hypothesis import given, settings
@@ -29,9 +31,11 @@ from finishproof.domain.solver import solve
 from finishproof.domain.verifier import Reason, Rejection, verify
 
 from ..domain.races import photo_finish
-from ..strategies import RaceFile, race_files, race_from_file
+from ..evidence import assert_evidence
+from ..strategies import RaceFile, draw_race, race_files, race_from_file
 from .brute_force import enumerate_race
-from .test_audit_against_oracle import VERDICT_OF_OUTCOMES
+from .test_audit_against_oracle import VERDICT_OF_OUTCOMES, verdict_cases
+from .test_brute_force import photo_finish as photo_file
 
 T = TypeVar("T")
 Draw = Callable[[st.SearchStrategy[Any]], Any]
@@ -64,9 +68,13 @@ def confirmed(race_file: RaceFile, certificate: Certificate) -> bool:
 
 
 def assert_not_fooled(race_file: RaceFile, certificate: Certificate) -> Rejection | None:
-    found = verify(race_from_file(race_file), certificate)
+    race_ = race_from_file(race_file)
+    found = verify(race_, certificate)
     if found is None:
         assert confirmed(race_file, certificate), certificate
+        assert_evidence(race_, certificate, simple=False)
+    else:
+        assert found.detail.isascii() and found.detail.isprintable()
     return found
 
 
@@ -76,20 +84,45 @@ DRAWN = 1300
 DISTINCT = 1000
 
 
+def test_certificates_with_repeated_nodes_can_still_prove_the_bounds_or_a_conflict() -> None:
+    race_file = photo_file(0, 0)
+    valid = solved(race_from_file(race_file))
+    assert isinstance(valid, ProvenCertificate)
+    first, middle, last = valid.chains.upper
+    # Both sides of the sync have weight 0, so returning along it keeps the bound.
+    detour = (first, middle, replace(middle, side=Side.LOWER), middle, last)
+    assert assert_not_fooled(race_file, with_path(valid, "upper", detour)) is None
+
+    race_file = photo_file(10, 12)
+    conflict = solved(race_from_file(race_file))
+    assert isinstance(conflict, ConflictCertificate)
+    assert assert_not_fooled(race_file, replace(conflict, conflict=conflict.conflict * 2)) is None
+
+
+def accepted_verdict(race_file: RaceFile) -> Verdict:
+    certificate = solved(race_from_file(race_file))
+    assert assert_not_fooled(race_file, certificate) is None
+    return certificate.verdict
+
+
+def test_a_certificate_for_every_verdict_is_accepted() -> None:
+    cases = verdict_cases()
+    assert set(cases) == set(Verdict)
+    for verdict, race_file in cases.items():
+        assert accepted_verdict(race_file) is verdict
+
+
 def test_the_certificates_of_the_solver_for_1000_distinct_random_races_are_all_accepted() -> None:
-    verdicts: dict[str, Verdict] = {}
-
-    @reproducible(DRAWN)
-    @given(race_files())
-    def accept(race_file: RaceFile) -> None:
-        race_ = race_from_file(race_file)
-        certificate = solved(race_)
-        assert verify(race_, certificate) is None
-        verdicts[repr(race_file)] = certificate.verdict
-
-    accept()
-    assert len(verdicts) >= DISTINCT
-    assert set(verdicts.values()) == set(Verdict)
+    random = Random(510)
+    distinct: set[str] = set()
+    shared_names = False
+    for _ in range(DRAWN):
+        race_file = draw_race(random.randint)
+        shared_names |= any(clock["id"] in race_file["query"] for clock in race_file["clocks"])
+        accepted_verdict(race_file)
+        distinct.add(repr(race_file))
+    assert shared_names
+    assert len(distinct) >= DISTINCT
 
 
 # Certificates changed in one place
@@ -263,23 +296,75 @@ def changed(draw: st.DrawFn, certificate: Certificate) -> tuple[str, Certificate
     return change, PROVEN_CHANGES[change](draw, certificate)
 
 
-def test_a_certificate_changed_in_one_place_is_rejected_unless_the_oracle_confirms_it() -> None:
+def fixed_changes(valid: ProvenCertificate) -> Iterator[tuple[str, Certificate, Reason]]:
+    """Section 6.1 at k = 3. The lower scenario ties and the upper one has gap 10."""
+    first, middle, last = valid.chains.upper
+    for change, step in (
+        ("step kind", replace(first, kind=MeasurementKind.CLOCK)),
+        ("step id", replace(first, id="absent")),
+    ):
+        yield change, with_path(valid, "upper", (step, middle, last)), Reason.R_UNKNOWN_STEP
+    for change, steps in (
+        ("step side", (replace(first, side=Side.UPPER), middle, last)),
+        ("dropped step", (first, last)),
+        ("repeated step", (first, first, middle, last)),
+        ("swapped steps", (middle, first, last)),
+    ):
+        yield change, with_path(valid, "upper", steps), Reason.R_BROKEN_CHAIN
+
+    lower = valid.scenarios.lower
+    missing = replace(lower, times={"B": lower.times["B"]})
+    late = replace(lower, times={**lower.times, "A": lower.times["A"] + 1})
+    yield "query", replace(valid, query=Query("B", "A")), Reason.R_QUERY
+    yield "bound", replace(valid, gap=Interval(1, 10)), Reason.R_CHAIN_WEIGHT
+    yield "removed clock or event", with_scenario(valid, "lower", missing), Reason.R_SCENARIO_SHAPE
+    yield "scenario number", with_scenario(valid, "lower", late), Reason.R_SCENARIO_VIOLATION
+    yield "tie scenario", with_scenario(valid, "tie", valid.scenarios.upper), Reason.R_SCENARIO_GAP
+    yield "tie scenario", with_scenario(valid, "tie", None), Reason.R_TIE
+    yield "verdict", replace(valid, verdict=Verdict.A_PROVEN), Reason.R_VERDICT
+    yield "verdict", ConflictCertificate(valid.query, valid.chains.lower), Reason.R_OPEN_CYCLE
+    joined = valid.chains.lower + valid.chains.upper
+    yield "verdict", ConflictCertificate(valid.query, joined), Reason.R_CYCLE_WEIGHT
+
+
+def check_change(
+    race_file: RaceFile, valid: Certificate, change: str, certificate: Certificate
+) -> Rejection | None:
+    assert change in CHANGES
+    assert certificate != valid, change
+    return assert_not_fooled(race_file, certificate)
+
+
+def test_fixed_changes_cover_every_kind_of_change_and_every_rejection_reason() -> None:
     rejected: Counter[str] = Counter()
-    accepted: Counter[str] = Counter()
-
-    @reproducible(1500)
-    @given(st.data())
-    def change_one_place(data: st.DataObject) -> None:
-        race_file = data.draw(race_files())
-        change, certificate = data.draw(changed(solved(race_from_file(race_file))))
-        found = assert_not_fooled(race_file, certificate)
-        (accepted if found is None else rejected)[change] += 1
-
-    change_one_place()
-    # Every kind of change was made often and broke the proof often. Some changes keep a proof: swapping the
-    # two steps of a conflict of two steps only starts it elsewhere.
+    reasons: set[Reason] = set()
+    # Moving both readings by the same amount changes times and step weights but preserves the gap.
+    for shift in range(-10, 10):
+        race_file = photo_file(-3, 3)
+        for seen in race_file["observations"]:
+            seen["reading"] += shift
+        valid = solved(race_from_file(race_file))
+        assert isinstance(valid, ProvenCertificate)
+        assert assert_not_fooled(race_file, valid) is None
+        for change, certificate, expected in fixed_changes(valid):
+            found = check_change(race_file, valid, change, certificate)
+            assert found is not None and found.reason is expected, change
+            rejected[change] += 1
+            reasons.add(found.reason)
     assert sorted(rejected) == CHANGES
-    assert min(rejected[change] for change in CHANGES) >= 20, (rejected, accepted)
+    assert min(rejected.values()) >= 20
+    assert reasons == set(Reason)
+
+
+@reproducible(1500)
+@given(st.data())
+def test_a_certificate_changed_in_one_place_is_rejected_unless_the_oracle_confirms_it(
+    data: st.DataObject,
+) -> None:
+    race_file = data.draw(race_files())
+    valid = solved(race_from_file(race_file))
+    change, certificate = data.draw(changed(valid))
+    check_change(race_file, valid, change, certificate)
 
 
 # Another race
@@ -297,28 +382,40 @@ def nudged(draw: st.DrawFn, race_file: RaceFile) -> RaceFile:
     delta = draw(DELTAS)
     if field in ("correction", "range"):
         lo, hi = item[field]
-        item[field] = [min(lo + delta, hi), hi] if draw(st.booleans()) else [lo, max(hi + delta, lo)]
+        if draw(st.booleans()):
+            item[field] = [lo + delta if lo + delta <= hi else lo - delta, hi]
+        else:
+            item[field] = [lo, hi + delta if hi + delta >= lo else hi - delta]
     elif field == "error":
-        item[field] = max(item[field] + delta, 0)
+        item[field] += delta if item[field] + delta >= 0 else -delta
     else:
         item[field] += delta
     return {**race_file, name: items}
 
 
-def test_a_certificate_checked_against_another_race_is_accepted_only_where_the_oracle_confirms_it() -> None:
-    accepted: Counter[bool] = Counter()
+def accepted_for_another(race_file: RaceFile, another: RaceFile) -> bool:
+    assert another != race_file
+    certificate = solved(race_from_file(race_file))
+    return assert_not_fooled(another, certificate) is None
 
-    @reproducible(600)
-    @given(st.data())
-    def check_against_another(data: st.DataObject) -> None:
-        race_file = data.draw(race_files())
-        another = data.draw(st.one_of(race_files(), nudged(race_file)))
-        certificate = solved(race_from_file(race_file))
-        accepted[assert_not_fooled(another, certificate) is None] += 1
 
-    check_against_another()
-    # Both happen: a nudged race often keeps the answer, and another race usually does not.
-    assert accepted[True] > 0 and accepted[False] > 0
+def test_widening_a_clock_keeps_the_proof_of_section_6_1_but_widening_the_sync_breaks_it() -> None:
+    original = photo_file(-2, 2)
+    wider = photo_file(-2, 2)
+    wider["clocks"][0]["correction"] = [-3, 2]
+    assert accepted_for_another(original, wider)
+    assert not accepted_for_another(original, photo_file(-3, 3))
+
+
+@reproducible(600)
+@given(st.data())
+def test_a_certificate_checked_against_another_race_is_accepted_only_where_the_oracle_confirms_it(
+    data: st.DataObject,
+) -> None:
+    race_file = data.draw(race_files())
+    independent = race_files().filter(lambda other: other != race_file)
+    another = data.draw(st.one_of(independent, nudged(race_file)))
+    accepted_for_another(race_file, another)
 
 
 # Forged verdicts
@@ -376,13 +473,11 @@ def test_no_combination_of_valid_parts_proves_a_for_the_undecided_photo_finish()
 
 def test_no_combination_of_valid_parts_proves_a_for_random_races_that_the_oracle_calls_undecided() -> None:
     undecided = 0
-
-    @reproducible(200)
-    @given(race_files())
-    def forge(race_file: RaceFile) -> None:
-        nonlocal undecided
+    random = Random(520)
+    for _ in range(200):
+        race_file = draw_race(random.randint)
         if VERDICT_OF_OUTCOMES[enumerate_race(race_file).outcomes] is not Verdict.UNDECIDED:
-            return
+            continue
         undecided += 1
         race_ = race_from_file(race_file)
         donors = donors_of(race_)
@@ -391,7 +486,6 @@ def test_no_combination_of_valid_parts_proves_a_for_random_races_that_the_oracle
         for forged in forgeries(donors, scenarios_of(donors[:1])):
             assert verify(race_, forged) is not None, forged
 
-    forge()
     assert undecided >= 20
 
 
@@ -439,21 +533,11 @@ def drawn_certificates(valid: Certificate) -> st.SearchStrategy[Certificate]:
     )
 
 
-def test_the_verifier_never_raises_and_answers_in_one_line_of_ascii_whatever_the_certificate_holds() -> None:
-    reasons: Counter[Reason] = Counter()
-
-    # Hypothesis mixes literals of the program's own modules into what it draws, so these certificates
-    # change whenever a module is added; 500 of them did not always reach eight reasons, 1000 do.
-    @reproducible(1000)
-    @given(st.data())
-    def anything(data: st.DataObject) -> None:
-        race_file = data.draw(race_files())
-        certificate = data.draw(drawn_certificates(solved(race_from_file(race_file))))
-        found = assert_not_fooled(race_file, certificate)
-        if found is not None:
-            assert found.detail.isascii() and found.detail.isprintable()
-            reasons[found.reason] += 1
-
-    anything()
-    # Drawn parts reach most of the checks, not only the first ones.
-    assert len(reasons) >= 8, reasons
+@reproducible(1000)
+@given(st.data())
+def test_the_verifier_never_raises_and_answers_in_one_line_of_ascii_whatever_the_certificate_holds(
+    data: st.DataObject,
+) -> None:
+    race_file = data.draw(race_files())
+    certificate = data.draw(drawn_certificates(solved(race_from_file(race_file))))
+    assert_not_fooled(race_file, certificate)

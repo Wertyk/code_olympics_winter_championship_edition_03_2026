@@ -13,23 +13,22 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-
-from hypothesis import given, settings
-from hypothesis import strategies as st
+from random import Random
 
 from finishproof.application.threshold import ThresholdReport, threshold
-from finishproof.domain.certificate import ProvenCertificate
+from finishproof.domain.certificate import ConflictCertificate, ProvenCertificate
 from finishproof.domain.model import Race
 from finishproof.domain.threshold import ThresholdResult
 
-from ..evidence import assert_evidence, broken_measurements, closed_weight, gap_of
-from ..strategies import RaceFile, race_files, race_from_file
+from ..evidence import assert_evidence, assert_reaches
+from ..strategies import RaceFile, draw_race, race_from_file
 from .brute_force import OracleAnswer, enumerate_race
+from .test_audit_against_oracle import VERDICT_OF_OUTCOMES
+from .test_brute_force import clock, observation, race, sync
 
 # Some draws repeat an earlier race and sync, so more are drawn than the number of distinct ones required.
 DRAWN = 1200
 DISTINCT = 1000
-COMPARISON = settings(derandomize=True, database=None, deadline=None, max_examples=DRAWN)
 
 ALWAYS = ThresholdResult.ALWAYS
 AT_MOST = ThresholdResult.AT_MOST
@@ -44,12 +43,15 @@ class Answer:
     k: int | None
     smallest_consistent_k: int | None
 
-
-@st.composite
-def synced_races(draw: st.DrawFn) -> tuple[RaceFile, str]:
-    race_file = draw(race_files(with_sync=True))
-    sync_id = draw(st.sampled_from([one["id"] for one in race_file["sync"]]))
-    return race_file, sync_id
+    @property
+    def certificate_k(self) -> int:
+        if self.result is AT_MOST:
+            assert self.k is not None
+            return self.k
+        if self.result is NEVER:
+            assert self.smallest_consistent_k is not None
+            return self.smallest_consistent_k
+        return 2_000_000_000_000
 
 
 def with_range(race_file: RaceFile, sync_id: str, k: int) -> RaceFile:
@@ -94,27 +96,42 @@ def oracle_threshold(race_file: RaceFile, sync_id: str) -> tuple[Answer, list[Or
     return Answer(AT_MOST, winners[smallest], proven[-1], smallest), seen
 
 
-def assert_evidence_of(race_: Race, sync_id: str, report: ThresholdReport, seen: list[OracleAnswer]) -> None:
-    """Every part of the evidence holds by tests/evidence.py, and the certificate has the bounds that the
-    oracle sees at its k."""
-    at_certificate = race_.with_sync_limit(sync_id, report.certificate_k)
-    assert_evidence(at_certificate, report.certificate)
-    oracle_there = seen[min(report.certificate_k, len(seen) - 1)]
-    if isinstance(report.certificate, ProvenCertificate):
+def assert_evidence_of(
+    race_: Race, sync_id: str, report: ThresholdReport, expected: Answer, seen: list[OracleAnswer]
+) -> None:
+    """Section 7 determines which evidence is required and which race each part must answer."""
+    k = expected.certificate_k
+    assert type(report.certificate_k) is int and report.certificate_k == k
+    at_certificate = race_.with_sync_limit(sync_id, k)
+    oracle_there = seen[min(k, len(seen) - 1)]
+    if oracle_there.consistent:
+        assert type(report.certificate) is ProvenCertificate
         bounds = report.certificate.gap
         assert (bounds.lo, bounds.hi) == (oracle_there.lower, oracle_there.upper)
     else:
-        assert not oracle_there.consistent
-    if report.conflict_below is not None:
-        assert report.smallest_consistent_k is not None
-        below = race_.with_sync_limit(sync_id, report.smallest_consistent_k - 1)
-        closed_weight(below, report.conflict_below.conflict)
-    if report.counterexample is not None:
-        after = race_.with_sync_limit(sync_id, report.counterexample.k)
-        assert broken_measurements(after, report.counterexample.scenario) == []
-        gap = gap_of(after, report.counterexample.scenario)
-        assert report.counterexample.gap == gap
-        assert (gap <= 0) if report.winner == race_.query.first else (gap >= 0)
+        assert type(report.certificate) is ConflictCertificate
+    assert report.certificate.verdict is VERDICT_OF_OUTCOMES[oracle_there.outcomes]
+    assert_evidence(at_certificate, report.certificate)
+
+    smallest = expected.smallest_consistent_k
+    if smallest is not None and smallest > 0:
+        assert type(report.conflict_below) is ConflictCertificate
+        assert not seen[smallest - 1].consistent
+        assert_evidence(race_.with_sync_limit(sync_id, smallest - 1), report.conflict_below)
+    else:
+        assert report.conflict_below is None
+
+    counterexample = report.counterexample
+    if expected.result is AT_MOST:
+        assert expected.k is not None and counterexample is not None
+        after = expected.k + 1
+        assert type(counterexample.k) is int and counterexample.k == after
+        gap = counterexample.gap
+        assert type(gap) is int
+        assert_reaches(race_.with_sync_limit(sync_id, after), counterexample.scenario, gap)
+        assert (gap <= 0) if expected.winner == race_.query.first else (gap >= 0)
+    else:
+        assert counterexample is None
 
 
 def compared(race_file: RaceFile, sync_id: str) -> Answer:
@@ -123,22 +140,56 @@ def compared(race_file: RaceFile, sync_id: str) -> Answer:
     expected, seen = oracle_threshold(race_file, sync_id)
     race_ = race_from_file(race_file)
     report = threshold(race_, sync_id)
+    assert report.sync == sync_id
+    assert type(report.k) is type(expected.k)
+    assert type(report.smallest_consistent_k) is type(expected.smallest_consistent_k)
     found = Answer(report.result, report.winner, report.k, report.smallest_consistent_k)
     assert found == expected
-    assert_evidence_of(race_, sync_id, report, seen)
+    assert_evidence_of(race_, sync_id, report, expected, seen)
     return expected
+
+
+def two_clocks(lo: int, hi: int, reading: int) -> RaceFile:
+    """With p fixed at zero the gap is the reading of B plus the correction of q."""
+    return race(
+        [clock("p", 0, 0), clock("q", lo, hi)],
+        [observation("a", "A", "p", 0, 0), observation("b", "B", "q", reading, 0)],
+        [sync("s1", "p", "q", -1, 1)],
+    )
+
+
+def test_a_win_only_at_zero_has_a_counterexample_at_one_with_gap_zero() -> None:
+    race_file = two_clocks(-1, 1, 1)
+    assert compared(race_file, "s1") == Answer(AT_MOST, "A", 0, 0)
+    report = threshold(race_from_file(race_file), "s1")
+    assert report.certificate_k == 0
+    assert report.counterexample is not None
+    assert (report.counterexample.k, report.counterexample.gap) == (1, 0)
+
+
+def test_evidence_matches_the_oracle_for_every_threshold_result() -> None:
+    inconsistent = two_clocks(-1, 1, 1)
+    inconsistent["sync"].append(sync("s2", "p", "q", 2, 2))
+    cases = [
+        (two_clocks(-1, 1, 2), Answer(ALWAYS, "A", None, 0)),
+        (two_clocks(-6, -3, 5), Answer(AT_MOST, "A", 4, 3)),
+        (two_clocks(-3, -1, 1), Answer(NEVER, None, None, 1)),
+        (inconsistent, Answer(INCONSISTENT, None, None, None)),
+    ]
+    assert {expected.result for _, expected in cases} == set(ThresholdResult)
+    for race_file, expected in cases:
+        assert compared(race_file, "s1") == expected
 
 
 def test_threshold_and_oracle_agree_on_1000_distinct_races_with_a_sync_and_every_result_is_common() -> None:
     answer_of_case: dict[str, Answer] = {}
 
-    @COMPARISON
-    @given(synced_races())
-    def compare(case: tuple[RaceFile, str]) -> None:
-        race_file, sync_id = case
-        answer_of_case[repr(case)] = compared(race_file, sync_id)
+    random = Random(710)
+    for _ in range(DRAWN):
+        race_file = draw_race(random.randint, with_sync=True)
+        sync_id = random.choice(race_file["sync"])["id"]
+        answer_of_case[repr((race_file, sync_id))] = compared(race_file, sync_id)
 
-    compare()
     distinct = len(answer_of_case)
     assert distinct >= DISTINCT
     results = Counter(answer.result for answer in answer_of_case.values())

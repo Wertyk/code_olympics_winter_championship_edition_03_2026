@@ -1,4 +1,4 @@
-"""Hypothesis strategies for small races in the shape of the race file of SPEC.md section 3.
+"""Small races in the shape of the race file of SPEC.md section 3.
 
 The races are small enough for the oracle in tests/oracle/brute_force.py: one to three clocks, of which some
 may observe nothing and some observe several events; the events A and B and sometimes an event F outside
@@ -14,6 +14,7 @@ may contradict the others. With these choices each of the seven verdicts is comm
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from hypothesis import strategies as st
@@ -21,51 +22,53 @@ from hypothesis import strategies as st
 from finishproof.domain.model import Clock, Interval, Observation, Query, Race, Sync
 
 RaceFile = dict[str, Any]
+RandInt = Callable[[int, int], int]
 
 CLOCK_IDS = ("p", "q", "r")
 OUTSIDE_EVENT = "F"
 
 
-def offsets(most: int) -> st.SearchStrategy[int]:
-    """How far a measurement is moved off the hidden scenario: 0 about half of the time."""
-    return st.one_of(st.just(0), st.integers(-most, most))
-
-
-@st.composite
-def around(draw: st.DrawFn, value: int, offset: int) -> list[int]:
-    """[lo, hi] that reaches 0 to 2 below and above `value`, then moved by `offset`."""
-    lo = value - draw(st.integers(0, 2))
-    hi = value + draw(st.integers(0, 2))
-    return [lo + offset, hi + offset]
-
-
 @st.composite
 def race_files(draw: st.DrawFn, with_sync: bool = False) -> RaceFile:
-    """A small race file; with `with_sync`, one with at least two clocks and at least one sync."""
-    clock_ids = CLOCK_IDS[: draw(st.integers(2 if with_sync else 1, 3))]
-    corrections = {clock_id: draw(st.integers(-2, 2)) for clock_id in clock_ids}
-    events = ["A", "B"] + ([OUTSIDE_EVENT] if draw(st.booleans()) else [])
-    times = {event: draw(st.integers(0, 2)) for event in events}
+    return draw_race(lambda lo, hi: draw(st.integers(lo, hi)), with_sync)
+
+
+def draw_race(randint: RandInt, with_sync: bool = False) -> RaceFile:
+    """Hypothesis can shrink each choice. Tests that count shares pass a seeded Random.randint instead,
+    since Hypothesis also draws from the literals in the loaded modules.
+    """
+
+    def offset(most: int) -> int:
+        return randint(-most, most) if randint(0, 1) else 0
+
+    def around(value: int) -> list[int]:
+        return [value - randint(0, 2), value + randint(0, 2)]
+
+    names = ("A", "B", "F") if randint(0, 1) else CLOCK_IDS
+    clock_ids = names[: randint(2 if with_sync else 1, 3)]
+    corrections = {clock_id: randint(-2, 2) for clock_id in clock_ids}
+    events = ["A", "B"] + ([OUTSIDE_EVENT] if randint(0, 1) else [])
+    times = {event: randint(0, 2) for event in events}
     seen = [
-        (event, draw(st.sampled_from(clock_ids))) for event in events for _ in range(draw(st.integers(1, 2)))
+        (event, clock_ids[randint(0, len(clock_ids) - 1)]) for event in events for _ in range(randint(1, 2))
     ]
     observations = []
     for index, (event, clock_id) in enumerate(seen):
-        error = draw(st.integers(0, 1))
-        within = draw(st.integers(-error, error))
-        reading = times[event] - corrections[clock_id] + within + draw(offsets(1))
+        error = randint(0, 1)
+        within = randint(-error, error)
+        reading = times[event] - corrections[clock_id] + within + offset(1)
         observations.append(
             {"id": f"o{index}", "event": event, "clock": clock_id, "reading": reading, "error": error}
         )
     pairs = [(source, target) for source in clock_ids for target in clock_ids if source != target]
     least = 1 if with_sync else 0
-    synced = draw(st.lists(st.sampled_from(pairs), min_size=least, max_size=3)) if pairs else []
+    synced = [pairs[randint(0, len(pairs) - 1)] for _ in range(randint(least, 3))] if pairs else []
     syncs = [
         {
             "id": f"s{index}",
             "from": source,
             "to": target,
-            "range": draw(around(corrections[target] - corrections[source], draw(offsets(3)))),
+            "range": around(corrections[target] - corrections[source] + offset(3)),
         }
         for index, (source, target) in enumerate(synced)
     ]
@@ -73,11 +76,11 @@ def race_files(draw: st.DrawFn, with_sync: bool = False) -> RaceFile:
         "version": 1,
         "unit": "ms",
         "clocks": [
-            {"id": clock_id, "correction": draw(around(corrections[clock_id], 0))} for clock_id in clock_ids
+            {"id": clock_id, "correction": around(corrections[clock_id])} for clock_id in clock_ids
         ],
         "observations": observations,
         "sync": syncs,
-        "query": draw(st.sampled_from([["A", "B"], ["B", "A"]])),
+        "query": ["B", "A"] if randint(0, 1) else ["A", "B"],
     }
 
 

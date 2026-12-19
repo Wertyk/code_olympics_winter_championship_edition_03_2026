@@ -68,19 +68,23 @@ def ends_and_weight(race_: Race, chain: Sequence[Step]) -> tuple[Node, Node, int
     return nodes[0], nodes[-1], total
 
 
-def assert_proves(race_: Race, chain: Sequence[Step], start: Node, end: Node, weight: int) -> None:
-    """The chain is a path from start to end that visits no node twice and proves end - start <= weight."""
+def assert_proves(
+    race_: Race, chain: Sequence[Step], start: Node, end: Node, weight: int, *, simple: bool = True
+) -> None:
+    """The chain is a path from start to end proving end - start <= weight."""
     nodes, total = walk(race_, chain)
     assert (nodes[0], nodes[-1]) == (start, end)
-    assert len(set(nodes)) == len(nodes), "a chain visits no node twice"
+    if simple:
+        assert len(set(nodes)) == len(nodes), "a solver chain visits no node twice"
     assert total == weight
 
 
-def closed_weight(race_: Race, chain: Sequence[Step]) -> int:
-    """Check that the chain is a closed path of negative weight that passes no node twice; return it."""
+def closed_weight(race_: Race, chain: Sequence[Step], *, simple: bool = True) -> int:
+    """Check that the chain is a closed path of negative weight and return its weight."""
     nodes, total = walk(race_, chain)
     assert nodes[0] == nodes[-1], "a conflict ends where it starts"
-    assert len(set(nodes[1:])) == len(nodes) - 1, "a conflict visits no other node twice"
+    if simple:
+        assert len(set(nodes[1:])) == len(nodes) - 1, "a solver conflict visits no other node twice"
     assert total < 0
     return total
 
@@ -127,21 +131,22 @@ def assert_reaches(race_: Race, scenario: Scenario, gap: int) -> None:
 # Certificates, from SPEC.md sections 5.2 and 5.3.
 
 
-def assert_evidence(race_: Race, certificate: Certificate) -> None:
+def assert_evidence(race_: Race, certificate: Certificate, *, simple: bool = True) -> None:
     """The certificate answers the query of the race, and its evidence proves the bounds that it claims:
     chains of the claimed weights, scenarios that reach them, a tie scenario exactly when a tie is possible;
-    or a closed chain of negative weight. Whether the verdict and the bounds are right is left to the caller.
+    or a closed chain of negative weight. The solver produces simple paths, but section 5 allows repeated
+    nodes in certificates from elsewhere. Whether the verdict and the bounds are right is left to the caller.
     """
     assert certificate.query == race_.query
     if isinstance(certificate, ConflictCertificate):
-        closed_weight(race_, certificate.conflict)
+        closed_weight(race_, certificate.conflict, simple=simple)
         return
     lower, upper = certificate.gap.lo, certificate.gap.hi
     assert type(lower) is int and type(upper) is int
     assert lower <= upper
     first, second = T(race_.query.first), T(race_.query.second)
-    assert_proves(race_, certificate.chains.upper, first, second, upper)
-    assert_proves(race_, certificate.chains.lower, second, first, -lower)
+    assert_proves(race_, certificate.chains.upper, first, second, upper, simple=simple)
+    assert_proves(race_, certificate.chains.lower, second, first, -lower, simple=simple)
     assert_reaches(race_, certificate.scenarios.upper, upper)
     assert_reaches(race_, certificate.scenarios.lower, lower)
     tie = certificate.scenarios.tie

@@ -13,20 +13,19 @@ by the oracle give, so that it describes the races that were compared.
 from __future__ import annotations
 
 from collections import Counter
-
-from hypothesis import given, settings
+from random import Random
 
 from finishproof.application.audit import audit
 from finishproof.domain.model import Verdict
 
 from ..evidence import assert_evidence
-from ..strategies import RaceFile, race_files, race_from_file
+from ..strategies import RaceFile, draw_race, race_from_file
 from .brute_force import enumerate_race
+from .test_brute_force import clock, observation, photo_finish, race
 
 # Some draws repeat an earlier race, so more are drawn than the number of distinct races required.
 DRAWN = 2500
 DISTINCT = 2000
-COMPARISON = settings(derandomize=True, database=None, deadline=None, max_examples=DRAWN)
 
 # Section 4: the verdict for each set of possible outcomes. Every integer between the bounds is a gap, so A
 # and B are never possible without a tie.
@@ -39,6 +38,20 @@ VERDICT_OF_OUTCOMES = {
     frozenset({"TIE", "B"}): Verdict.B_OR_TIE,
     frozenset({"A", "TIE", "B"}): Verdict.UNDECIDED,
 }
+
+
+def verdict_cases() -> dict[Verdict, RaceFile]:
+    """Sections 6.1, 6.3 and 6.5, with a clock named like an event in the exact tie."""
+    tie = race([clock("A", -5, 5)], [observation("a", "A", "A", 0, 0), observation("b", "B", "A", 0, 0)])
+    return {
+        Verdict.A_PROVEN: photo_finish(-2, 2),
+        Verdict.B_PROVEN: photo_finish(-2, 2, ("B", "A")),
+        Verdict.TIE_PROVEN: tie,
+        Verdict.A_OR_TIE: photo_finish(-3, 3),
+        Verdict.B_OR_TIE: photo_finish(-3, 3, ("B", "A")),
+        Verdict.UNDECIDED: photo_finish(-4, 4),
+        Verdict.INCONSISTENT: photo_finish(10, 12),
+    }
 
 
 def compared(race_file: RaceFile) -> Verdict:
@@ -57,15 +70,21 @@ def compared(race_file: RaceFile) -> Verdict:
     return verdict
 
 
+def test_audit_and_oracle_agree_on_fixed_races_with_every_verdict() -> None:
+    cases = verdict_cases()
+    assert set(cases) == set(Verdict)
+    for verdict, race_file in cases.items():
+        assert compared(race_file) is verdict
+
+
 def test_audit_and_oracle_agree_and_the_evidence_holds_on_2000_distinct_races_with_every_verdict() -> None:
     verdict_of_race: dict[str, Verdict] = {}
 
-    @COMPARISON
-    @given(race_files())
-    def compare(race_file: RaceFile) -> None:
+    random = Random(410)
+    for _ in range(DRAWN):
+        race_file = draw_race(random.randint)
         verdict_of_race[repr(race_file)] = compared(race_file)
 
-    compare()
     distinct = len(verdict_of_race)
     assert distinct >= DISTINCT
     verdicts = Counter(verdict_of_race.values())
