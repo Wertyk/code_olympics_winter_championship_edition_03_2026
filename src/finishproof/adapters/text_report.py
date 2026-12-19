@@ -62,12 +62,14 @@ class _Labels:
                 self.aliases[key] = f"#{len(self.aliases) + 1}"
 
 
+def _wrapped(line: str) -> str:
+    if len(line) <= WIDTH:
+        return line
+    return fill(line, WIDTH, subsequent_indent="    ", break_on_hyphens=False)
+
+
 def _text(lines: Iterable[str]) -> str:
-    return "\n".join(
-        line if len(line) <= WIDTH else fill(line, WIDTH, subsequent_indent="    ", break_on_hyphens=False)
-        for paragraph in lines
-        for line in paragraph.split("\n")
-    )
+    return "\n".join(_wrapped(line) for paragraph in lines for line in paragraph.split("\n"))
 
 
 def _with_assumption(
@@ -75,14 +77,16 @@ def _with_assumption(
 ) -> str:
     if aliases is None:
         aliases = {}
+    prefix: list[str] = []
     if assumption is not None:
         sync, k = assumption.sync, assumption.k
         key = (MeasurementKind.SYNC, sync)
         if len(f"Assume sync {sync} holds within {k} ms.") > WIDTH:
             aliases[key] = "#S"
-        lines.insert(0, f"Assume sync {aliases.get(key, sync)} holds within {k} ms.")
-    lines.extend(f"  {label} = {name}" for (_, name), label in aliases.items())
-    return _text(lines)
+        prefix.append(f"Assume sync {aliases.get(key, sync)} holds within {k} ms.")
+    prefix.append(lines[0])
+    prefix.extend(f"  {label} = {name}" for (_, name), label in aliases.items())
+    return _text([*prefix, *lines[1:]])
 
 
 def _gap(gap: Interval) -> str:
@@ -110,15 +114,30 @@ def audit(report: AuditReport, race: Race) -> str:
         lines = [f"{report.verdict.value}  No scenario fits all measurements: they contradict each other."]
         lines.extend(_conflict(certificate, assumed(race, report.assumption), labels))
     else:
-        if any(len(line) > WIDTH for line in _summary(report, certificate.gap, certificate.query)):
+        summary = _summary(report, certificate.gap, certificate.query)
+        if any(len(line) > WIDTH for line in summary):
             labels.shorten_query()
         if len(report.possible) > 1:
             evidence = list(_scenarios(certificate, labels, report.possible, race))
         else:
             evidence = list(_proof(certificate, assumed(race, report.assumption), labels))
         # A chain can need shorter names even when the summary fits.
-        lines = [*_summary(report, certificate.gap, labels.shown_query()), "", *evidence]
+        if labels.aliases:
+            summary = _summary(report, certificate.gap, labels.shown_query())
+        lines = [_headline(report, certificate.query), *summary, "", *evidence]
     return _with_assumption(report.assumption, lines, labels.aliases)
+
+
+def _headline(report: AuditReport, query: Query) -> str:
+    prefix = f"{report.verdict.value}  "
+    sentence = _explanation(report, query)
+    # Two full-length identifiers leave room for the outcome but little else.
+    if _wrapped(prefix + sentence).count("\n") > 1:
+        if report.verdict is Verdict.TIE_PROVEN:
+            sentence = f"{query.first} and {query.second} tied."
+        elif report.verdict is Verdict.UNDECIDED:
+            sentence = f"{query.first} or {query.second} could win."
+    return prefix + sentence
 
 
 def _explanation(report: AuditReport, query: Query) -> str:
@@ -140,7 +159,7 @@ def _explanation(report: AuditReport, query: Query) -> str:
 
 
 def _summary(report: AuditReport, gap: Interval, query: Query) -> list[str]:
-    lines = [f"{report.verdict.value}  {_explanation(report, query)}"]
+    lines = []
     if report.recorded_lead is not None:
         lines.append(_lead(query, report.recorded_lead))
     lines.append(f"Gap              {_gap(gap)}  (T({query.second}) - T({query.first}))")
@@ -280,7 +299,8 @@ def verify(report: VerifyReport) -> str:
     return _with_assumption(report.assumption, lines)
 
 
-def _answer(report: ThresholdReport, sync: str, winner: str | None) -> str:
+def _answer(report: ThresholdReport, sync: str) -> str:
+    winner = report.winner
     if report.result is ThresholdResult.ALWAYS:
         return f"ALWAYS  {winner} wins even without sync {sync}."
     if report.result is ThresholdResult.NEVER:
@@ -289,19 +309,15 @@ def _answer(report: ThresholdReport, sync: str, winner: str | None) -> str:
         return f"INCONSISTENT  The measurements conflict even without sync {sync}."
     if report.smallest_consistent_k:
         limits = f"{report.smallest_consistent_k} <= k <= {report.k} ms"
-        return f"AT_MOST  Sync {sync} proves {winner} wins when {limits}."
+        return f"AT_MOST  {winner} wins for {limits} on sync {sync}."
     return f"AT_MOST  {winner} is certain to win if sync {sync} holds within {report.k} ms."
 
 
 def threshold(report: ThresholdReport) -> str:
     certificate = report.certificate
-    lines = [_answer(report, report.sync, report.winner)]
-    if len(lines[0]) > WIDTH:
-        lines = [_answer(report, "#S", report.winner), f"  #S = {report.sync}"]
-        if len(lines[0]) > WIDTH and report.winner is not None:
-            winner = "#A" if report.winner == certificate.query.first else "#B"
-            lines[0] = _answer(report, "#S", winner)
-            lines.append(f"  {winner} = {report.winner}")
+    lines = [_answer(report, report.sync)]
+    if _wrapped(lines[0]).count("\n") > 1:
+        lines = [_answer(report, "#S"), f"  #S = {report.sync}"]
     evidence = f"At k = {report.certificate_k} ms   {certificate.verdict.value}"
     if isinstance(certificate, ProvenCertificate):
         evidence += f", gap {_gap(certificate.gap)}"

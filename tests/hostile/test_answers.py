@@ -103,8 +103,10 @@ def test_winner_alias_is_unambiguous(winner: str) -> None:
         observation["event"] = event
     reply = captured_command(["audit", "-"], encoded(race))
     assert reply.code == 0 and not reply.err
-    assert reply.out.startswith("A_PROVEN  #A won")
-    assert f"#A = {winner}" in reply.out and "#B = A" in reply.out
+    lines = reply.out.splitlines()
+    assert lines[0].startswith(f"A_PROVEN  {winner} won")
+    assert lines[1].startswith("    ") and lines[1].endswith(".")
+    assert lines[2:4] == [f"  #A = {winner}", "  #B = A"]
     assert "T(#A) - T(#B) <= -1" in reply.out
 
 
