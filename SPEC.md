@@ -399,15 +399,19 @@ finishproof --version
   either of the two was named (`E_IO`).
   `--proof -` is a wrong argument: `-` stands for input only.
 - Output is ASCII. With `--json`, standard output holds one JSON document and nothing else.
-- Errors (exit codes 1 and 2) go to standard error, and then standard output stays empty.
+- Errors (exit codes 1 and 2) go to standard error, and then standard output stays empty. The one exception is a failure while
+  the answer is being written: what is already out cannot be taken back. So a program that reads the answer must look at the
+  exit code first.
   `INCONSISTENT` and a rejected certificate are answers, so they go to standard output.
 - If standard output is closed early, the program stops without a traceback. If it cannot be written for another reason,
   such as a full disk, that is `E_IO`.
 - `--help` also works after a command. Without a command the same help goes to standard error, with exit code 2.
 - The first line of a text answer is the result in capitals and one sentence that says it in words, with the real names of
   the events. Further down, long names may be replaced by `#A`, `#B` and similar aliases, which the report explains. After an assumption it
-  is preceded by the line that names the assumption. `verify` says in its sentence what the certificate claims, for
-  example that A won, since `B_PROVEN` alone does not tell which event is B.
+  is preceded by the line that names the assumption. A sentence longer than 80 characters continues on the next line. That
+  a racer won is in the first line even if the name has 64 characters.
+- `A` and `B` in the name of a verdict are positions in the query, so every text that shows such a name also says in words which
+  racer is meant: `verify` for the claim of the certificate, `threshold` for the verdict at the `k` of its certificate.
 
 | Exit code | Meaning |
 |---:|---|
