@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
+from pathlib import Path
 
 import pytest
 
@@ -12,9 +14,9 @@ from finishproof.domain import constraints, solver, threshold, verdict, verifier
 from finishproof.domain.model import Race, Verdict
 
 from .adapters import test_strict_json
-from .domain import test_constraints, test_solver, test_threshold
+from .domain import test_constraints, test_solver, test_threshold, test_verdict
 from .domain import test_verifier as forgeries
-from .domain.races import clock, observation, race
+from .oracle import test_solver_against_oracle as solver_checks
 
 
 def must_catch(
@@ -27,8 +29,27 @@ def must_catch(
     check()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(target, name, fault)
-        with pytest.raises(failure):
+        with pytest.raises(failure) as raised:
             check()
+        # A failed pytest.raises belongs to the check that used it, past pytest's hidden frames.
+        origin = raised.traceback.filter(raised)[-1].path
+        here = Path(__file__)
+        if origin == here or not origin.is_relative_to(here.parent):
+            raise raised.value
+        if any(entry.frame.code.raw is getattr(fault, "__code__", None) for entry in raised.traceback):
+            raise raised.value
+
+
+def test_must_catch_refuses_an_assertion_raised_by_the_fault_itself() -> None:
+    failure = AssertionError("fault raised")
+
+    def broken_counterexample(*args: object) -> threshold.Counterexample:
+        raise failure
+
+    check = test_threshold.test_the_photo_finish_proves_a_for_k_up_to_2_and_allows_a_tie_at_k_3
+    with pytest.raises(AssertionError) as raised:
+        must_catch(threshold, "_counterexample", broken_counterexample, check)
+    assert raised.value is failure
 
 
 def test_zero_as_an_upper_bound_still_allows_a_tie() -> None:
@@ -38,10 +59,8 @@ def test_zero_as_an_upper_bound_still_allows_a_tie() -> None:
         # A non-loss for A is possible when upper >= 0.
         return classify(lower, upper) if upper > 0 else Verdict.B_PROVEN
 
-    def check_swapped_photo_finish() -> None:
-        assert verdict.classify(-10, 0) is Verdict.B_OR_TIE
-
-    must_catch(verdict, "classify", strict_at_zero, check_swapped_photo_finish)
+    check = partial(test_verdict.test_a_negative_lower_bound_and_an_upper_bound_of_0_is_b_or_tie, -10)
+    must_catch(test_verdict, "classify", strict_at_zero, check)
 
 
 def test_zero_as_a_lower_bound_does_not_prove_a_win() -> None:
@@ -50,10 +69,8 @@ def test_zero_as_a_lower_bound_does_not_prove_a_win() -> None:
     def count_tie_as_win(lower: int, upper: int) -> Verdict:
         return Verdict.A_PROVEN if lower >= 0 else classify(lower, upper)
 
-    def check_photo_finish() -> None:
-        assert verdict.classify(0, 10) is Verdict.A_OR_TIE
-
-    must_catch(verdict, "classify", count_tie_as_win, check_photo_finish)
+    check = partial(test_verdict.test_a_lower_bound_of_0_and_a_positive_upper_bound_is_a_or_tie, 10)
+    must_catch(test_verdict, "classify", count_tie_as_win, check)
 
 
 def test_the_lower_chain_detects_a_lost_minus_sign() -> None:
@@ -72,20 +89,8 @@ def test_the_intersection_detects_a_dropped_parallel_measurement() -> None:
         kept = {(edge.start, edge.end): edge for edge in constraints.edges_of(measured)}
         return tuple(kept.values())
 
-    def check_both_readings() -> None:
-        measured = race(
-            [clock("c", -3, 3)],
-            [
-                observation("a1", "A", "c", 10000, 1),
-                observation("a2", "A", "c", 10001, 1),
-                observation("b", "B", "c", 10003, 1),
-            ],
-        )
-        found = solver.solve(measured)
-        assert isinstance(found, solver.Solution)
-        assert (found.lower, found.upper) == (1, 4)
-
-    must_catch(solver, "edges_of", last_edge_only, check_both_readings)
+    check = partial(test_solver.test_all_observations_of_one_event_hold_at_once, (10000, 10001), (1, 4))
+    must_catch(solver, "edges_of", last_edge_only, check)
 
 
 def test_the_one_clock_gap_detects_independent_corrections() -> None:
@@ -97,12 +102,8 @@ def test_the_one_clock_gap_detects_independent_corrections() -> None:
         observations = first, replace(second, clock=copy.id)
         return solve(replace(measured, clocks=(*measured.clocks, copy), observations=observations))
 
-    def check_shared_correction() -> None:
-        found = solver.solve(test_solver.one_clock())
-        assert isinstance(found, solver.Solution)
-        assert (found.lower, found.upper) == (3, 7)
-
-    must_catch(solver, "solve", split_clock, check_shared_correction)
+    check = partial(solver_checks.assert_bounds, test_solver.one_clock(), 3, 7)
+    must_catch(solver_checks, "solve", split_clock, check)
 
 
 @pytest.mark.parametrize(
@@ -129,7 +130,7 @@ def test_a_forgery_detects_a_missing_verifier_check(skipped: str, check: Callabl
     must_catch(verifier, skipped, lambda *args: (), check)
 
 
-def test_the_counterexample_detects_using_k_instead_of_k_plus_one() -> None:
+def test_the_counterexample_detects_a_wrong_limit_label() -> None:
     counterexample = threshold._counterexample
 
     def one_early(measured: Race, winner: str, k: int, solution: solver.Solution) -> threshold.Counterexample:
@@ -137,6 +138,20 @@ def test_the_counterexample_detects_using_k_instead_of_k_plus_one() -> None:
 
     check = test_threshold.test_the_photo_finish_proves_a_for_k_up_to_2_and_allows_a_tie_at_k_3
     must_catch(threshold, "_counterexample", one_early, check)
+
+
+def test_the_counterexample_detects_solving_at_k_instead_of_k_plus_one() -> None:
+    counterexample = threshold._counterexample
+
+    def solve_one_early(
+        measured: Race, winner: str, next_k: int, solution: solver.Solution
+    ) -> threshold.Counterexample:
+        at_k = solver.solve(measured.with_sync_limit("s1", next_k - 1))
+        assert isinstance(at_k, solver.Solution)
+        return counterexample(measured, winner, next_k, at_k)
+
+    check = test_threshold.test_the_photo_finish_proves_a_for_k_up_to_2_and_allows_a_tie_at_k_3
+    must_catch(threshold, "_counterexample", solve_one_early, check)
 
 
 def test_the_duplicate_key_check_detects_a_reader_that_keeps_the_first_value() -> None:

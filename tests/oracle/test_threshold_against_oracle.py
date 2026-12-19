@@ -20,11 +20,11 @@ from finishproof.domain.certificate import ConflictCertificate, ProvenCertificat
 from finishproof.domain.model import Race
 from finishproof.domain.threshold import ThresholdResult
 
-from ..evidence import assert_evidence, assert_reaches
+from ..evidence import assert_evidence, assert_reaches, gap_of
 from ..strategies import RaceFile, draw_race, race_from_file
 from .brute_force import OracleAnswer, enumerate_race
 from .test_audit_against_oracle import VERDICT_OF_OUTCOMES
-from .test_brute_force import clock, observation, race, sync
+from .test_brute_force import clock, observation, photo_finish, race, sync
 
 # Some draws repeat an earlier race and sync, so more are drawn than the number of distinct ones required.
 DRAWN = 1200
@@ -114,6 +114,16 @@ def assert_evidence_of(
     assert_evidence(at_certificate, report.certificate)
 
     smallest = expected.smallest_consistent_k
+    scenario = report.smallest_consistent_scenario
+    if smallest is None:
+        assert scenario is None
+    else:
+        assert scenario is not None
+        first = seen[smallest]
+        assert first.lower is not None and first.upper is not None
+        gap = gap_of(race_, scenario)
+        assert first.lower <= gap <= first.upper
+        assert_reaches(race_.with_sync_limit(sync_id, smallest), scenario, gap)
     if smallest is not None and smallest > 0:
         assert type(report.conflict_below) is ConflictCertificate
         assert not seen[smallest - 1].consistent
@@ -165,6 +175,10 @@ def test_a_win_only_at_zero_has_a_counterexample_at_one_with_gap_zero() -> None:
     assert report.certificate_k == 0
     assert report.counterexample is not None
     assert (report.counterexample.k, report.counterexample.gap) == (1, 0)
+
+
+def test_photo_finish_last_winning_limit_matches_enumeration() -> None:
+    assert compared(photo_finish(-4, 4), "s1") == Answer(AT_MOST, "A", 2, 0)
 
 
 def test_evidence_matches_the_oracle_for_every_threshold_result() -> None:

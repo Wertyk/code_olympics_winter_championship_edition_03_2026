@@ -61,10 +61,13 @@ def enumerate_race(race: Mapping[str, Any]) -> OracleAnswer:
         gaps.update(time_b - time_a for time_a in times[first] for time_b in times[second])
     if scenarios == 0:
         return OracleAnswer(consistent=False, lower=None, upper=None, outcomes=frozenset(), scenarios=0)
+    lower, upper = min(gaps), max(gaps)
+    # Distinct integer gaps fill their interval exactly when none of its values is missing.
+    assert len(gaps) == upper - lower + 1
     return OracleAnswer(
         consistent=True,
-        lower=min(gaps),
-        upper=max(gaps),
+        lower=lower,
+        upper=upper,
         outcomes=frozenset(_outcome(gap) for gap in gaps),
         scenarios=scenarios,
     )

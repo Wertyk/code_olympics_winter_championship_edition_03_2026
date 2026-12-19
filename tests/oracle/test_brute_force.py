@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from . import brute_force
 from .brute_force import OracleAnswer, enumerate_race, estimated_steps
 
 ORACLE_SOURCE = Path(__file__).with_name("brute_force.py")
@@ -307,6 +308,19 @@ def test_small_race_agrees_with_its_scenarios_listed_by_hand() -> None:
     gaps = [time_b - time_a for _, _, time_a, time_b, _ in HAND_SCENARIOS]
     assert (min(gaps), max(gaps)) == (-1, 0)
     assert enumerate_race(HAND_RACE) == consistent((-1, 0), "B_OR_TIE", len(HAND_SCENARIOS))
+
+
+def test_enumeration_detects_a_missing_interior_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    # With A fixed at zero, omitting B = 2 keeps the endpoints and all outcome signs unchanged.
+    measured = race(
+        [clock("c", 0, 0)],
+        [observation("a", "A", "c", 0, 0), observation("b", "B", "c", 2, 1)],
+    )
+    assert enumerate_race(measured) == consistent((1, 3), "A_PROVEN", 3)
+    times = brute_force._event_times
+    monkeypatch.setattr(brute_force, "_event_times", lambda obs, cs: [t for t in times(obs, cs) if t != 2])
+    with pytest.raises(AssertionError):
+        enumerate_race(measured)
 
 
 # Refusal of an oversized race

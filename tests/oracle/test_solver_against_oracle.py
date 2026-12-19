@@ -9,13 +9,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from finishproof.domain import solver
+from finishproof.domain.constraints import edges_of, time_of
 from finishproof.domain.model import Clock, Interval, Observation, Query, Race, Sync
 from finishproof.domain.solver import Conflict, Solution, solve
 
+from ..evidence import assert_reaches
 from .brute_force import enumerate_race
+from .test_brute_force import photo_finish
 
 # Same cases on every run, and no example database left behind.
 REPRODUCIBLE = settings(derandomize=True, database=None, deadline=None, max_examples=500)
@@ -70,14 +74,46 @@ def race_files(draw: st.DrawFn) -> dict[str, Any]:
     }
 
 
+def assert_bounds(race: Race, lower: int, upper: int) -> Solution:
+    result = solve(race)
+    assert isinstance(result, Solution)
+    assert (result.lower, result.upper) == (lower, upper)
+    return result
+
+
 @REPRODUCIBLE
 @given(race_files())
 def test_solver_and_oracle_agree_on_contradiction_bounds_and_tie(race_file: dict[str, Any]) -> None:
     answer = enumerate_race(race_file)
-    result = solve(as_race(race_file))
+    race = as_race(race_file)
     if not answer.consistent:
-        assert isinstance(result, Conflict)
+        assert isinstance(solve(race), Conflict)
         return
-    assert isinstance(result, Solution)
-    assert (result.lower, result.upper) == (answer.lower, answer.upper)
+    assert answer.lower is not None and answer.upper is not None
+    result = assert_bounds(race, answer.lower, answer.upper)
     assert (result.tie_scenario is not None) is ("TIE" in answer.outcomes)
+
+
+@REPRODUCIBLE
+@given(race_files())
+@example(photo_finish(-4, 4))
+@example(photo_finish(-2, 2, ("B", "A")))
+def test_two_extra_edges_find_witnesses_exactly_for_the_enumerated_gaps(race_file: dict[str, Any]) -> None:
+    answer = enumerate_race(race_file)
+    race = as_race(race_file)
+    position = {node: i for i, node in enumerate(solver._nodes(race))}
+    arcs = [(position[e.start], position[e.end], e.weight) for e in edges_of(race)]
+    a, b = position[time_of(race.query.first)], position[time_of(race.query.second)]
+    if answer.consistent:
+        assert answer.lower is not None and answer.upper is not None
+        attainable = range(answer.lower, answer.upper + 1)
+    else:
+        attainable = range(0)
+    for gap in range(attainable.start - 1, attainable.stop + 1):
+        fixed = [*arcs, (a, b, gap), (b, a, -gap)]
+        paths = solver._shortest_paths(len(position), fixed, a)
+        if gap in attainable:
+            assert isinstance(paths, solver._Paths)
+            assert_reaches(race, solver._scenario(race, position, paths), gap)
+        else:
+            assert isinstance(paths, solver._Cycle)
