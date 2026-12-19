@@ -1,0 +1,366 @@
+{
+ "source": "Ideas suggested by deepseek-v4-pro:cloud. Expected results are not part of them.",
+ "prompt_sha256": "a33896baf1ad70a5b4ec59abb0506d90ada2672d8da06aac82206cfbb42cedbd",
+ "ideas": [
+  {
+   "category": "empty",
+   "input": "",
+   "target": "race",
+   "why": "Zero-byte file should be E_EMPTY, but a reader may treat it as E_JSON or crash."
+  },
+  {
+   "category": "empty",
+   "input": "   \n\t ",
+   "target": "race",
+   "why": "Whitespace-only input should be E_EMPTY and not parsed as JSON."
+  },
+  {
+   "category": "empty",
+   "input": "{}",
+   "target": "race",
+   "why": "Empty JSON object lacks required race fields and must not be accepted with defaults."
+  },
+  {
+   "category": "empty",
+   "input": "[]",
+   "target": "race",
+   "why": "Top-level array is wrong type; a permissive parser might index it as an object."
+  },
+  {
+   "category": "empty",
+   "input": "null",
+   "target": "race",
+   "why": "Null is not an object; some JSON-to-struct mappers may leave fields zero-valued."
+  },
+  {
+   "category": "empty",
+   "input": "{\"version\":1}",
+   "target": "race",
+   "why": "Missing all other required fields should hit stage 3, but field order may be assumed."
+  },
+  {
+   "category": "empty",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[],\"observations\":[],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Empty clocks with query events may cause index lookup before reference validation."
+  },
+  {
+   "category": "empty",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[0,0]}],\"observations\":[],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Events with no observations violate the query rule but may be treated as free variables."
+  },
+  {
+   "category": "empty",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[],\"observations\":[],\"sync\":[],\"query\":[]}",
+   "target": "race",
+   "why": "Empty query has wrong list length; a solver might index it later and crash."
+  },
+  {
+   "category": "empty",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[],\"observations\":[],\"sync\":[],\"query\":[\"A\"]}",
+   "target": "race",
+   "why": "One-element query must be rejected before event lookup."
+  },
+  {
+   "category": "empty",
+   "input": "",
+   "target": "certificate",
+   "why": "Empty certificate should be E_EMPTY, not treated as rejected certificate."
+  },
+  {
+   "category": "empty",
+   "input": "{}",
+   "target": "certificate",
+   "why": "Empty certificate object lacks version, query, verdict and proof fields."
+  },
+  {
+   "category": "empty",
+   "input": "{\"version\":1}",
+   "target": "certificate",
+   "why": "Missing certificate fields may be defaulted and then crash the verifier."
+  },
+  {
+   "category": "empty",
+   "input": "{\"version\":1,\"query\":[\"A\",\"B\"],\"verdict\":\"A_PROVEN\",\"gap\":[1,9],\"chains\":{\"lower\":[],\"upper\":[]},\"scenarios\":{\"lower\":null,\"upper\":null,\"tie\":null}}",
+   "target": "certificate",
+   "why": "Empty chains have certificate shape but must be rejected as broken chains."
+  },
+  {
+   "category": "empty",
+   "input": "finishproof",
+   "target": "arguments",
+   "why": "Missing subcommand may be treated as --version or cause a confusing usage error."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1,}",
+   "target": "race",
+   "why": "Trailing comma is invalid strict JSON but many parsers silently accept it."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1,\"version\":1}",
+   "target": "race",
+   "why": "Duplicate key must be detected, not last-value-wins."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":NaN}",
+   "target": "race",
+   "why": "NaN is invalid JSON and must not be parsed as a number."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[0,0]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"c\",\"reading\":1.0,\"error\":1}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Fraction 1.0 is not a plain integer even though it is whole."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[0,0]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"c\",\"reading\":1e3,\"error\":1}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Exponent notation is forbidden for integers and may be coerced."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1} x",
+   "target": "race",
+   "why": "Trailing non-whitespace after JSON must be E_JSON."
+  },
+  {
+   "category": "malformed",
+   "input": "\ufeff{\"version\":1}",
+   "target": "race",
+   "why": "Byte order mark must be rejected as E_ENCODING, not stripped."
+  },
+  {
+   "category": "malformed",
+   "input": "bytes: 0xFF 0xFE 0x7B",
+   "target": "race",
+   "why": "Invalid UTF-8 byte sequence must be caught before JSON parsing."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":\"1\",\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[0,0]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"c\",\"reading\":1,\"error\":1}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Version as string is wrong type and must not be coerced."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[0,0]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"c\",\"reading\":1,\"error\":1}],\"sync\":[],\"query\":[\"A\",\"B\"],\"extra\":1}",
+   "target": "race",
+   "why": "Unknown field must be rejected at stage 3; permissive mappers may ignore it."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"bad#\",\"correction\":[0,0]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"bad#\",\"reading\":1,\"error\":1}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Identifier contains invalid character # and must be E_ID."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[2,-2]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"c\",\"reading\":1,\"error\":1}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Interval lo > hi must be E_INTERVAL, not silently swapped."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[0,0]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"c\",\"reading\":1,\"error\":-1}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Negative error is not allowed and may be treated as absolute value."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[0,0]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"c\",\"reading\":1,\"error\":1},{\"id\":\"o2\",\"event\":\"B\",\"clock\":\"c\",\"reading\":2,\"error\":1}],\"sync\":[{\"id\":\"s\",\"from\":\"c\",\"to\":\"c\",\"range\":[0,0]}],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Sync from a clock to itself must be E_SYNC before solving."
+  },
+  {
+   "category": "malformed",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[0,0]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"ghost\",\"reading\":1,\"error\":1}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Unknown clock reference should be caught before any time arithmetic."
+  },
+  {
+   "category": "huge",
+   "input": "Take a valid minimal race JSON and append spaces to reach exactly 65536 bytes.",
+   "target": "race",
+   "why": "File exactly at the size limit should be accepted, but off-by-one checks may reject it."
+  },
+  {
+   "category": "huge",
+   "input": "Take a valid minimal race JSON and append spaces to reach exactly 65537 bytes.",
+   "target": "race",
+   "why": "One byte over the size limit must be E_TOO_LARGE before parsing."
+  },
+  {
+   "category": "huge",
+   "input": "Take a valid certificate JSON and append spaces to reach exactly 262144 bytes.",
+   "target": "certificate",
+   "why": "Certificate exactly at the size limit should be accepted, but off-by-one checks may reject it."
+  },
+  {
+   "category": "huge",
+   "input": "Take a valid certificate JSON and append spaces to reach exactly 262145 bytes.",
+   "target": "certificate",
+   "why": "One byte over the certificate limit must be E_TOO_LARGE."
+  },
+  {
+   "category": "huge",
+   "input": "Generate a race JSON with one clock and 64 distinct events, each event having one observation on that clock; query two of the events.",
+   "target": "race",
+   "why": "Clocks plus distinct events exceed the limit of 64 by one."
+  },
+  {
+   "category": "huge",
+   "input": "Generate a race JSON with one clock, 255 observations of event A, one observation of event B, and no syncs; query A and B.",
+   "target": "race",
+   "why": "Total clocks plus observations plus syncs is 257, one over the limit of 256."
+  },
+  {
+   "category": "huge",
+   "input": "Generate a valid race with one clock and two observed events where one reading is 1000000000000.",
+   "target": "race",
+   "why": "Boundary integer should be accepted but may overflow signed 32-bit storage."
+  },
+  {
+   "category": "huge",
+   "input": "Generate a valid race with one clock and two observed events where one reading is 1000000000001.",
+   "target": "race",
+   "why": "One past the absolute-number limit must be E_RANGE, not wrapped or truncated."
+  },
+  {
+   "category": "huge",
+   "input": "Generate a valid race where a clock id is 64 characters long using only allowed characters.",
+   "target": "race",
+   "why": "Identifier exactly at the length limit should be accepted."
+  },
+  {
+   "category": "huge",
+   "input": "Generate a valid race where a clock id is 65 characters long using only allowed characters.",
+   "target": "race",
+   "why": "One character over the identifier limit must be E_ID."
+  },
+  {
+   "category": "huge",
+   "input": "Generate a race JSON with a top-level extra field whose value is nine nested arrays, for example [[[[[[[[[0]]]]]]]]].",
+   "target": "race",
+   "why": "Nesting depth over 8 must be E_DEPTH, but off-by-one depth counting may miss it."
+  },
+  {
+   "category": "huge",
+   "input": "Generate a valid race with one clock and two observed events where an observation error is 1000000000000.",
+   "target": "race",
+   "why": "Large error may overflow arithmetic when computing possible gaps."
+  },
+  {
+   "category": "huge",
+   "input": "Pipe one million spaces into `finishproof audit -`.",
+   "target": "race",
+   "why": "Standard input should still enforce the race file size limit."
+  },
+  {
+   "category": "huge",
+   "input": "Generate a certificate with valid shape whose upper and lower chains each contain 5000 steps, total file under 262144 bytes.",
+   "target": "certificate",
+   "why": "Long chains may expose quadratic or exponential verifier behavior."
+  },
+  {
+   "category": "huge",
+   "input": "Invoke `finishproof audit race.json` with 10000 extra `--x` flags before the race argument.",
+   "target": "arguments",
+   "why": "Many flags may overflow fixed-size argument parsing or cause quadratic option scanning."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[-3,3]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"c\",\"reading\":10000,\"error\":1},{\"id\":\"o2\",\"event\":\"A\",\"clock\":\"c\",\"reading\":10001,\"error\":1},{\"id\":\"o3\",\"event\":\"B\",\"clock\":\"c\",\"reading\":10003,\"error\":1}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Two observations of one event must both hold at once; a solver might average or prefer one."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"left\",\"correction\":[-50,50]},{\"id\":\"right\",\"correction\":[-50,50]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"left\",\"reading\":10000,\"error\":1},{\"id\":\"o2\",\"event\":\"B\",\"clock\":\"right\",\"reading\":10005,\"error\":1}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Missing sync means correction difference is unbounded except by intervals; an implementation might assume zero sync."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"left\",\"correction\":[-50,50]},{\"id\":\"right\",\"correction\":[-50,50]}],\"observations\":[{\"id\":\"oA\",\"event\":\"A\",\"clock\":\"left\",\"reading\":10000,\"error\":1},{\"id\":\"oB\",\"event\":\"B\",\"clock\":\"right\",\"reading\":10005,\"error\":1},{\"id\":\"oF1\",\"event\":\"F\",\"clock\":\"left\",\"reading\":5000,\"error\":0},{\"id\":\"oF2\",\"event\":\"F\",\"clock\":\"right\",\"reading\":5002,\"error\":0}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Event outside the query still constrains the two clocks through its two observations."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"left\",\"correction\":[-2,2]},{\"id\":\"right\",\"correction\":[-2,2]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"left\",\"reading\":10000,\"error\":1},{\"id\":\"o2\",\"event\":\"B\",\"clock\":\"right\",\"reading\":10005,\"error\":1}],\"sync\":[{\"id\":\"s1\",\"from\":\"left\",\"to\":\"right\",\"range\":[-3,3]}],\"query\":[\"B\",\"A\"]}",
+   "target": "race",
+   "why": "Reversing the query negates the gap interval; a solver may keep the original sign."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[-5,5]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"c\",\"reading\":10000,\"error\":0},{\"id\":\"o2\",\"event\":\"B\",\"clock\":\"c\",\"reading\":10000,\"error\":0}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Exact tie is a possible scenario and must not be lost in integer interval rounding."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"left\",\"correction\":[-2,2]},{\"id\":\"right\",\"correction\":[-2,2]}],\"observations\":[{\"id\":\"oA1\",\"event\":\"A\",\"clock\":\"left\",\"reading\":10000,\"error\":0},{\"id\":\"oA2\",\"event\":\"A\",\"clock\":\"right\",\"reading\":10001,\"error\":0},{\"id\":\"oB\",\"event\":\"B\",\"clock\":\"left\",\"reading\":10003,\"error\":0}],\"sync\":[{\"id\":\"s1\",\"from\":\"left\",\"to\":\"right\",\"range\":[-4,4]}],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "One event observed by two clocks creates a hidden equality constraint that may be missed."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"A\",\"correction\":[0,0]},{\"id\":\"a\",\"correction\":[0,0]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"A\",\"reading\":1,\"error\":0},{\"id\":\"o2\",\"event\":\"B\",\"clock\":\"a\",\"reading\":2,\"error\":0}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Identifiers are case-sensitive; clock A and clock a must not be merged."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"unit\":\"ms\",\"clocks\":[{\"id\":\"c\",\"correction\":[-3,3]}],\"observations\":[{\"id\":\"o1\",\"event\":\"A\",\"clock\":\"c\",\"reading\":10000,\"error\":1},{\"id\":\"o2\",\"event\":\"A\",\"clock\":\"c\",\"reading\":10002,\"error\":1},{\"id\":\"o3\",\"event\":\"B\",\"clock\":\"c\",\"reading\":10003,\"error\":1}],\"sync\":[],\"query\":[\"A\",\"B\"]}",
+   "target": "race",
+   "why": "Recorded lead must be null when an event has more than one observation, not averaged."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"query\":[\"A\",\"B\"],\"verdict\":\"A_PROVEN\",\"gap\":[1,1],\"chains\":{\"lower\":[{\"kind\":\"observation\",\"id\":\"o2\",\"side\":\"lower\"},{\"kind\":\"observation\",\"id\":\"o1\",\"side\":\"upper\"}],\"upper\":[{\"kind\":\"observation\",\"id\":\"o1\",\"side\":\"lower\"},{\"kind\":\"observation\",\"id\":\"o2\",\"side\":\"upper\"}]},\"scenarios\":{\"lower\":{\"corrections\":{\"c\":0},\"times\":{\"A\":1,\"B\":2}},\"upper\":{\"corrections\":{\"c\":0},\"times\":{\"A\":1,\"B\":2}},\"tie\":{\"corrections\":{\"c\":0},\"times\":{\"A\":1,\"B\":1}}}}",
+   "target": "certificate",
+   "why": "A tie scenario present when the lower bound is positive must be rejected, but a verifier may only check gap value."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"query\":[\"A\",\"B\"],\"verdict\":\"A_PROVEN\",\"gap\":[1,2],\"chains\":{\"lower\":[{\"kind\":\"observation\",\"id\":\"o2\",\"side\":\"lower\"},{\"kind\":\"observation\",\"id\":\"o1\",\"side\":\"upper\"}],\"upper\":[{\"kind\":\"observation\",\"id\":\"o1\",\"side\":\"lower\"},{\"kind\":\"observation\",\"id\":\"o2\",\"side\":\"upper\"}]},\"scenarios\":{\"lower\":{\"corrections\":{\"c\":0},\"times\":{\"A\":1,\"B\":2}},\"upper\":{\"corrections\":{\"c\":0},\"times\":{\"A\":1,\"B\":2}},\"tie\":null}}",
+   "target": "certificate",
+   "why": "Chain weight disagrees with the claimed gap; a verifier might skip recomputing weights."
+  },
+  {
+   "category": "ambiguous",
+   "input": "{\"version\":1,\"query\":[\"A\",\"B\"],\"verdict\":\"A_PROVEN\",\"gap\":[1,1],\"chains\":{\"lower\":[{\"kind\":\"observation\",\"id\":\"o2\",\"side\":\"lower\"},{\"kind\":\"observation\",\"id\":\"o1\",\"side\":\"upper\"}],\"upper\":[{\"kind\":\"observation\",\"id\":\"o1\",\"side\":\"lower\"},{\"kind\":\"observation\",\"id\":\"o2\",\"side\":\"upper\"}]},\"scenarios\":{\"lower\":{\"corrections\":{\"c\":0},\"times\":{\"A\":1,\"B\":2,\"X\":0}},\"upper\":{\"corrections\":{\"c\":0},\"times\":{\"A\":1,\"B\":2}},\"tie\":null}}",
+   "target": "certificate",
+   "why": "Scenario with an extra event must be rejected as wrong shape before checking its gap."
+  },
+  {
+   "category": "ambiguous",
+   "input": "finishproof verify - -",
+   "target": "arguments",
+   "why": "Standard input dash may be used only once per command; using it twice should be an argument error."
+  },
+  {
+   "category": "ambiguous",
+   "input": "finishproof threshold race.json --sync left",
+   "target": "arguments",
+   "why": "The sync id may equal a clock id in a different list; lookup order could find the wrong one."
+  },
+  {
+   "category": "ambiguous",
+   "input": "finishproof audit race.json --proof -",
+   "target": "arguments",
+   "why": "Writing the proof to stdout via `-` may conflict with `--json` or be treated as a file name."
+  },
+  {
+   "category": "ambiguous",
+   "input": "finishproof threshold race.json --sync s1 --proof out",
+   "target": "arguments",
+   "why": "`--proof` is not valid for threshold and should not be silently ignored."
+  }
+ ]
+}
