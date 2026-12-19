@@ -1,0 +1,14 @@
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Test environment created by run_tests.py
+.venv
+
+# pytest and Hypothesis
+.pytest_cache/
+.hypothesis/
+
+# mutmut (version 3 writes mutants/, version 2 writes .mutmut-cache)
+mutants/
+.mutmut-cache

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "finishproof"
+description = "Decides whether imperfect clock measurements prove that one racer won, and proves the answer."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+dynamic = ["version"]
+
+[tool.setuptools.dynamic]
+version = { attr = "finishproof.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+# Test modules in different directories may share a base name.
+addopts = ["--import-mode=importlib"]
+# Unknown markers and options, unexpected passes and duplicate parameter ids are errors.
+strict = true
+filterwarnings = ["error"]
