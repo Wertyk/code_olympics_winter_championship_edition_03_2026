@@ -260,6 +260,13 @@ def test_finishproof_follows_the_import_rules() -> None:
     assert [violation.describe() for violation in check_package(SOURCE)] == []
 
 
+def test_the_verifier_exists_and_imports_of_finishproof_only_the_model_and_the_certificate_types() -> None:
+    # Without the module the verifier rule above would pass for want of anything to check.
+    verifier = scan(SOURCE)[VERIFIER]
+    imported = {one.target for one in verifier.imports if one.target and is_within(one.target, PACKAGE)}
+    assert imported == {DOMAIN + ".model", DOMAIN + ".certificate"}
+
+
 # The checker, given small invented packages
 
 SKELETON = {
