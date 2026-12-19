@@ -20,10 +20,13 @@ from .races import (
     clock,
     extreme_race,
     late_right_clock,
+    observation,
     photo_finish,
     photo_finish_with_b_at_10001,
     photo_finish_with_second_sync,
+    race,
     shared_clock,
+    sync,
 )
 
 ALWAYS = ThresholdResult.ALWAYS
@@ -84,6 +87,23 @@ def test_the_photo_finish_with_b_at_10001_never_proves_a_winner_and_its_evidence
     assert gap_at_evidence(found) == (-1, 3)
     assert found.counterexample is None
     assert found.conflict_below is None
+
+
+def test_the_only_winning_k_can_be_the_first_consistent_k() -> None:
+    # gap = 2 + C(right). At k = 0 there is no correction, at 1 only -1, at 2 also -2.
+    measured = race(
+        [clock("left", 0, 0), clock("right", -2, -1)],
+        [observation("a", "A", "left", 0, 0), observation("b", "B", "right", 2, 0)],
+        [sync("s1", "left", "right", 0, 0)],
+    )
+    found = find_threshold(measured, "s1")
+    assert summary(found) == (AT_MOST, "A", 1, 1)
+    assert found.evidence_k == 1
+    assert gap_at_evidence(found) == (1, 1)
+    assert closed_weight(measured, conflict_chain(found)) == -1
+    assert found.counterexample is not None
+    assert (found.counterexample.k, found.counterexample.gap) == (2, 0)
+    assert_scenario_of(measured, 2, found)
 
 
 def test_one_clock_with_an_unused_second_clock_and_a_sync_to_it_always_proves_a() -> None:

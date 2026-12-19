@@ -90,11 +90,16 @@ def numbers(detail: str) -> set[int]:
     return {int(found) for found in re.findall(r"-?\d+", detail)}
 
 
+def words(detail: str) -> set[str]:
+    return set(re.findall(r"\w+", detail))
+
+
 def rejection(race_: Race, valid: Certificate, changed: Certificate) -> Rejection:
     """The rejection of the changed certificate, after making sure that the valid one is accepted."""
     assert verify(race_, valid) is None
     found = verify(race_, changed)
     assert found is not None
+    assert isinstance(found.detail, str) and found.detail.strip() and found.detail.isascii()
     return found
 
 
@@ -138,6 +143,33 @@ def test_the_certificate_of_section_6_1_with_the_query_swapped_is_accepted_for_t
         scenarios=Scenarios(lower=UPPER_SCENARIO_K2, upper=LOWER_SCENARIO_K2, tie=None),
     )
     assert verify(race_, swapped) is None
+
+
+def test_a_swapped_photo_finish_with_upper_bound_zero_requires_a_tie_witness() -> None:
+    # Section 6.1 at k = 3. Swapping the query reverses the two bounds and keeps the tie.
+    swapped = replace(photo_finish(-3, 3), query=Query("B", "A"))
+    proof = ProvenCertificate(
+        swapped.query,
+        Verdict.B_OR_TIE,
+        Interval(-10, 0),
+        Chains(UPPER_CHAIN_K2, LOWER_CHAIN_K2),
+        Scenarios(PHOTO_FINISH_K3.scenarios.upper, TIED_SCENARIO_K3, TIED_SCENARIO_K3),
+    )
+    assert rejection(swapped, proof, with_scenarios(proof, tie=None)).reason is Reason.R_TIE
+
+
+def test_the_same_witness_proves_both_bounds_and_the_tie_in_section_6_3() -> None:
+    measured = race(
+        [clock("c", -5, 5)],
+        [observation("a", "A", "c", 10000, 0), observation("b", "B", "c", 10000, 0)],
+    )
+    lower = (step("observation", "b", "lower"), step("observation", "a", "upper"))
+    upper = (step("observation", "a", "lower"), step("observation", "b", "upper"))
+    tied = scenario({"c": 0}, {"A": 10000, "B": 10000})
+    proof = ProvenCertificate(
+        QUERY, Verdict.TIE_PROVEN, Interval(0, 0), Chains(lower, upper), Scenarios(tied, tied, tied)
+    )
+    assert rejection(measured, proof, replace(proof, verdict=Verdict.B_OR_TIE)).reason is Reason.R_VERDICT
 
 
 def test_a_chain_that_visits_nodes_twice_is_accepted_when_it_adds_up() -> None:
@@ -202,6 +234,7 @@ def test_a_closed_conflict_of_negative_weight_whose_steps_do_not_meet_is_rejecte
     found = verify(race_, jump)
     assert found is not None
     assert found.reason is Reason.R_OPEN_CYCLE
+    assert {"A", "B"} <= words(found.detail)
 
 
 def test_a_step_from_an_event_to_a_clock_of_the_same_name_is_an_open_conflict() -> None:
@@ -221,15 +254,41 @@ def test_a_certificate_for_the_swapped_query_is_rejected_for_its_query() -> None
     assert rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed).reason is Reason.R_QUERY
 
 
+def test_a_query_mismatch_identifies_both_pairs_of_events() -> None:
+    changed = replace(PHOTO_FINISH_K2, query=Query("Start", "Finish"))
+    found = rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed)
+    assert found.reason is Reason.R_QUERY
+    assert {"A", "B", "Start", "Finish"} <= words(found.detail)
+
+
 def test_a_step_naming_a_sync_that_the_race_does_not_have_is_rejected_as_unknown() -> None:
     unknown = step("sync", "s2", "lower")
     changed = with_chains(PHOTO_FINISH_K2, lower=(LOWER_CHAIN_K2[0], unknown, LOWER_CHAIN_K2[2]))
-    assert rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed).reason is Reason.R_UNKNOWN_STEP
+    found = rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed)
+    assert found.reason is Reason.R_UNKNOWN_STEP
+    assert {"lower", "s2"} <= words(found.detail.lower())
 
 
 def test_a_chain_without_its_middle_step_is_rejected_as_broken() -> None:
     changed = with_chains(PHOTO_FINISH_K2, lower=(LOWER_CHAIN_K2[0], LOWER_CHAIN_K2[2]))
     assert rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed).reason is Reason.R_BROKEN_CHAIN
+
+
+def test_an_unknown_step_and_a_jump_at_the_same_place_identify_the_same_step() -> None:
+    # Reversing s1 makes it start at C(right) after the first step ended at C(left).
+    measured = photo_finish(-2, 2)
+    first, _, last = UPPER_CHAIN_K2
+    unknown = with_chains(PHOTO_FINISH_K2, upper=(first, step("sync", "absent", "upper"), last))
+    jump = with_chains(PHOTO_FINISH_K2, upper=(first, step("sync", "s1", "lower"), last))
+    missing = rejection(measured, PHOTO_FINISH_K2, unknown)
+    broken = rejection(measured, PHOTO_FINISH_K2, jump)
+    assert missing.reason is Reason.R_UNKNOWN_STEP
+    assert broken.reason is Reason.R_BROKEN_CHAIN
+    assert "upper" in words(missing.detail.lower()) and "absent" in missing.detail
+    assert {"left", "right"} <= words(broken.detail)
+    # Either numbering convention works if the jump names this step and its predecessor.
+    (position,) = numbers(missing.detail)
+    assert numbers(broken.detail) == {position - 1, position}
 
 
 def test_a_lower_bound_that_the_lower_chain_does_not_add_up_to_is_rejected_for_its_weight() -> None:
@@ -262,6 +321,7 @@ def test_a_scenario_that_holds_but_reaches_the_other_bound_is_rejected_for_its_g
     found = rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed)
     assert found.reason is Reason.R_SCENARIO_GAP
     assert {9, 1} <= numbers(found.detail)
+    assert "lower" in words(found.detail.lower())
 
 
 def test_an_upper_chain_of_weight_11_needs_an_upper_scenario_of_gap_11() -> None:
@@ -283,6 +343,8 @@ def test_an_out_of_range_correction_of_a_clock_with_no_observations_is_a_violati
     found = rejection(race_, valid, changed)
     assert found.reason is Reason.R_SCENARIO_VIOLATION
     assert "q" in found.detail
+    assert "clock" in words(found.detail.lower())
+    assert set(re.findall(r"'([^']*)'", found.detail)) == {"q"}
 
 
 def test_a_missing_tie_scenario_where_a_tie_is_possible_is_rejected() -> None:
@@ -299,7 +361,10 @@ def test_a_verdict_that_does_not_follow_from_the_bounds_is_rejected() -> None:
 
 def test_a_conflict_without_its_last_step_is_rejected_as_open() -> None:
     changed = ConflictCertificate(QUERY, CONFLICT_6_5[:2])
-    assert rejection(photo_finish(10, 12), CONTRADICTION, changed).reason is Reason.R_OPEN_CYCLE
+    found = rejection(photo_finish(10, 12), CONTRADICTION, changed)
+    assert found.reason is Reason.R_OPEN_CYCLE
+    # The first step starts at ZERO and the second ends at C(left).
+    assert {"ZERO", "left"} <= words(found.detail)
 
 
 def test_a_closed_conflict_through_a_loose_sync_is_rejected_for_its_weight() -> None:
@@ -342,9 +407,23 @@ def test_a_name_from_the_certificate_appears_in_the_detail_as_printable_ascii_cu
     assert shown.startswith("\\xe9\\n\\x1b[31mxxx")
 
 
+@pytest.mark.parametrize("length", [40, 41, 64])
+def test_an_unknown_step_name_is_cut_only_beyond_40_characters(length: int) -> None:
+    name = "z" * length
+    changed = ConflictCertificate(QUERY, (step("clock", name, "lower"),))
+    found = rejection(photo_finish(10, 12), CONTRADICTION, changed)
+    assert found.reason is Reason.R_UNKNOWN_STEP
+    (shown,) = re.findall(r"'([^']*)'", found.detail)
+    assert len(shown) == 40
+    if length == 40:
+        assert shown == name
+
+
 def test_an_unknown_step_in_a_conflict_is_rejected_as_unknown() -> None:
     changed = ConflictCertificate(QUERY, (*CONFLICT_6_5[:2], step("clock", "middle", "lower")))
-    assert rejection(photo_finish(10, 12), CONTRADICTION, changed).reason is Reason.R_UNKNOWN_STEP
+    found = rejection(photo_finish(10, 12), CONTRADICTION, changed)
+    assert found.reason is Reason.R_UNKNOWN_STEP
+    assert {"conflict", "middle"} <= words(found.detail.lower())
 
 
 @pytest.mark.parametrize(
@@ -368,6 +447,23 @@ def test_a_chain_that_is_empty_or_does_not_lead_from_one_event_to_the_other_is_r
 ) -> None:
     changed = with_chains(PHOTO_FINISH_K2, lower=lower, upper=upper)
     assert rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed).reason is Reason.R_BROKEN_CHAIN
+
+
+@pytest.mark.parametrize(
+    ("only_step", "endpoints"),
+    [
+        (step("observation", "o2", "upper"), {"right", "A"}),
+        (step("observation", "o1", "lower"), {"left", "B"}),
+    ],
+)
+def test_a_one_step_chain_reports_the_wrong_endpoint_and_the_required_event(
+    only_step: Step, endpoints: set[str]
+) -> None:
+    # The upper chain must start at T(A) and end at T(B). One observation can match only one end.
+    changed = with_chains(PHOTO_FINISH_K2, upper=(only_step,))
+    found = rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed)
+    assert found.reason is Reason.R_BROKEN_CHAIN
+    assert endpoints <= words(found.detail)
 
 
 @pytest.mark.parametrize(
@@ -413,21 +509,49 @@ def test_a_tie_scenario_of_the_wrong_shape_is_rejected_for_its_shape() -> None:
     assert rejection(race_, valid, changed).reason is Reason.R_SCENARIO_SHAPE
 
 
+@pytest.mark.parametrize("witness", ["lower", "upper", "tie"])
 @pytest.mark.parametrize(
-    ("changed_scenario", "broken"),
+    ("field", "extra", "kind"), [("times", "left", "event"), ("corrections", "A", "clock")]
+)
+def test_an_extra_name_from_the_other_list_identifies_the_scenario_and_kind(
+    witness: str, field: str, extra: str, kind: str
+) -> None:
+    # A clock called left does not define an event called left. A time for A does not define a clock.
+    original = getattr(PHOTO_FINISH_K3.scenarios, witness)
+    values = {**getattr(original, field), extra: 0}
+    changed = with_scenarios(PHOTO_FINISH_K3, **{witness: replace(original, **{field: values})})
+    found = rejection(photo_finish(-3, 3), PHOTO_FINISH_K3, changed)
+    assert found.reason is Reason.R_SCENARIO_SHAPE
+    assert extra in words(found.detail)
+    assert {witness, kind, field.removesuffix("s")} <= words(found.detail.lower())
+
+
+@pytest.mark.parametrize(
+    ("changed_scenario", "broken", "quantities"),
     [
-        pytest.param(scenario({"left": 3, "right": 1}, {"A": 10004, "B": 10005}), "left", id="clock"),
-        pytest.param(scenario({"left": 2, "right": -1}, {"A": 10003, "B": 10004}), "s1", id="sync"),
-        pytest.param(scenario({"left": 2, "right": 0}, {"A": 10003, "B": 10007}), "o2", id="observation"),
+        pytest.param(
+            scenario({"left": 3, "right": 1}, {"A": 10004, "B": 10005}), "left", {"C", "left"}, id="clock"
+        ),
+        pytest.param(
+            scenario({"left": 2, "right": -1}, {"A": 10003, "B": 10004}), "s1", {"right", "left"}, id="sync"
+        ),
+        pytest.param(
+            scenario({"left": 2, "right": 0}, {"A": 10003, "B": 10007}),
+            "o2",
+            {"B", "right"},
+            id="observation",
+        ),
     ],
 )
 def test_a_scenario_that_breaks_a_measurement_is_rejected_as_a_violation(
-    changed_scenario: Scenario, broken: str
+    changed_scenario: Scenario, broken: str, quantities: set[str]
 ) -> None:
     changed = with_scenarios(PHOTO_FINISH_K2, lower=changed_scenario)
     found = rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed)
     assert found.reason is Reason.R_SCENARIO_VIOLATION
     assert broken in found.detail
+    assert quantities <= words(found.detail)
+    assert "lower" in words(found.detail.lower())
 
 
 def test_a_tie_scenario_with_a_gap_other_than_0_is_rejected_for_its_gap() -> None:
