@@ -135,10 +135,11 @@ Stage 1 checks in the order shown. Stage 3 looks at `version` before anything el
 reported as `E_VERSION`. If one stage has several errors, the same file always gives the same one.
 A `unit` that is not a string is `E_TYPE`, and any other string than `"ms"` is `E_UNIT`; `version` likewise.
 
-A certificate file goes through stages 1 to 3. `verify` checks the race file completely before it opens the certificate.
+A certificate file goes through stages 1 to 3. `verify` checks the race file completely, and then
+`--assume`, before it opens the certificate.
 
 A message has the form `error[CODE] LOCATION: explanation`. The location is a line and a column for `E_DEPTH` and
-`E_JSON`, the file name for the other codes of stage 1, and a JSON path such as `$.clocks[0].id` from stage 2 on.
+`E_JSON` (LF, CR and CRLF each end a line), the file name for the other codes of stage 1, and a JSON path such as `$.clocks[0].id` from stage 2 on.
 For an unknown sync on the command line it is the option, `--sync` or `--assume`. Text taken from the input is escaped to ASCII and
 cut to 40 characters; of a file name the end is kept, since that is the part that tells files apart.
 
@@ -391,7 +392,8 @@ finishproof --version
 - `--assume ID=K` treats the race as if the range of sync `ID` were `[-K, K]`, with `K` from 0 to 2 000 000 000 000.
   It answers "what if these clocks agreed within `K` ms", and the output says that it is an assumption. An unknown sync is
   `E_REFERENCE`.
-- `--proof FILE` writes the certificate. An existing file is replaced, unless it is the race file itself (`E_IO`).
+- `--proof FILE` writes the certificate. An existing file is replaced, unless it is the race file itself, however
+  either of the two was named (`E_IO`).
   `--proof -` is a wrong argument: `-` stands for input only.
 - Output is ASCII. With `--json`, standard output holds one JSON document and nothing else.
 - Errors (exit codes 1 and 2) go to standard error, and then standard output stays empty.
