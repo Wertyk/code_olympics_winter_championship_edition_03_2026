@@ -442,7 +442,9 @@ def drawn_certificates(valid: Certificate) -> st.SearchStrategy[Certificate]:
 def test_the_verifier_never_raises_and_answers_in_one_line_of_ascii_whatever_the_certificate_holds() -> None:
     reasons: Counter[Reason] = Counter()
 
-    @reproducible(500)
+    # Hypothesis mixes literals of the program's own modules into what it draws, so these certificates
+    # change whenever a module is added; 500 of them did not always reach eight reasons, 1000 do.
+    @reproducible(1000)
     @given(st.data())
     def anything(data: st.DataObject) -> None:
         race_file = data.draw(race_files())

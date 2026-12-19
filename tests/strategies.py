@@ -40,8 +40,9 @@ def around(draw: st.DrawFn, value: int, offset: int) -> list[int]:
 
 
 @st.composite
-def race_files(draw: st.DrawFn) -> RaceFile:
-    clock_ids = CLOCK_IDS[: draw(st.integers(1, 3))]
+def race_files(draw: st.DrawFn, with_sync: bool = False) -> RaceFile:
+    """A small race file; with `with_sync`, one with at least two clocks and at least one sync."""
+    clock_ids = CLOCK_IDS[: draw(st.integers(2 if with_sync else 1, 3))]
     corrections = {clock_id: draw(st.integers(-2, 2)) for clock_id in clock_ids}
     events = ["A", "B"] + ([OUTSIDE_EVENT] if draw(st.booleans()) else [])
     times = {event: draw(st.integers(0, 2)) for event in events}
@@ -57,7 +58,8 @@ def race_files(draw: st.DrawFn) -> RaceFile:
             {"id": f"o{index}", "event": event, "clock": clock_id, "reading": reading, "error": error}
         )
     pairs = [(source, target) for source in clock_ids for target in clock_ids if source != target]
-    synced = draw(st.lists(st.sampled_from(pairs), max_size=3)) if pairs else []
+    least = 1 if with_sync else 0
+    synced = draw(st.lists(st.sampled_from(pairs), min_size=least, max_size=3)) if pairs else []
     syncs = [
         {
             "id": f"s{index}",
