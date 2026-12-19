@@ -254,6 +254,8 @@ def test_local_links_reach_the_documents_and_sections_they_name() -> None:
     targets: set[str] = set()
     for page in pages:
         for link in re.findall(r"\[[^\]\n]*\]\(([^)\n]+)\)", document(page)):
+            if link.startswith("https://"):
+                continue
             path, _, anchor = link.partition("#")
             source = ROOT / page
             target = (source.parent / path).resolve() if path else source

@@ -5,6 +5,8 @@
 The clocks put A ahead by 5 ms, yet B could have won by 1 ms.
 FinishProof shows which finishes fit every measurement and gives evidence you can check.
 
+**[Watch the 90-second video](https://cdn.jsdelivr.net/gh/Wertyk/code_olympics_winter_championship_edition_03_2026@bf57fedab2de7ad52fb68b29c701555c26eb902e/docs/demo.mp4)** or open [docs/demo.mp4](docs/demo.mp4).
+
 ```console
 $ PYTHONPATH=src python3 -m finishproof audit examples/photo_finish.json --proof proof.json
 UNDECIDED  The readings put A ahead by 5 ms, but B may have won.
@@ -149,4 +151,4 @@ Some notes guess error codes. The tests take their expected results from SPEC.md
 OpenAI Codex (gpt-6.3-astra) reviewed each milestone once and the whole project once at the end.
 Each review used a fresh session that had written none of the code.
 
-Video: to be added
+The voice in the video is synthetic. It was made with Phonon.
