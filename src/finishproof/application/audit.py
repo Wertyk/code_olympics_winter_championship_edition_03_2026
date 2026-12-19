@@ -51,7 +51,7 @@ class AuditReport:
     @property
     def gap(self) -> Interval | None:
         """From the lower to the upper bound, or None exactly when the race is inconsistent."""
-        return self.certificate.gap if isinstance(self.certificate, ProvenCertificate) else None
+        return self.certificate.gap if type(self.certificate) is ProvenCertificate else None
 
     @property
     def possible(self) -> tuple[Outcome, ...]:
@@ -65,21 +65,16 @@ def audit(race: Race, assumption: Assumption | None = None, *, solver: Solver = 
     that the race does not have.
     """
     audited = assumed(race, assumption)
-    certificate = _certificate(audited, solver)
-    rejection = verify(audited, certificate)
+    outcome = solver(audited)
+    try:
+        certificate = certify(audited, outcome)
+        rejection = verify(audited, certificate)
+    except (TypeError, ValueError) as error:
+        raise InternalError(f"the solver gave invalid evidence: {error}") from error
     if rejection is not None:
         reason, detail = rejection.reason.value, rejection.detail
         raise InternalError(f"the certificate of the audit was rejected: {reason}: {detail}", rejection)
     return AuditReport(certificate, _recorded_lead(audited), assumption)
-
-
-def _certificate(race: Race, solver: Solver) -> Certificate:
-    outcome = solver(race)
-    try:
-        return certify(race, outcome)
-    except ValueError as error:
-        # Bounds that cross have no verdict, so no certificate can be written for the verifier to reject.
-        raise InternalError(f"the solver gave bounds without a verdict: {error}") from error
 
 
 def _recorded_lead(race: Race) -> int | None:

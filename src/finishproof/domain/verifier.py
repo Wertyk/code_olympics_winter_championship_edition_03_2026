@@ -14,8 +14,9 @@ Why acceptance implies that the verdict is true:
   negative, so no scenario satisfies all of its measurements and the race is inconsistent.
 
 The verifier reads only the race and the certificate. It derives the inequalities itself and shares no code
-with the solver, so a mistake there cannot make it accept a wrong answer. It never raises: whatever chains,
-names and numbers a certificate holds, the answer is a rejection or None.
+with the solver, so a mistake there cannot make it accept a wrong answer. Whatever chains, names and numbers
+a certificate holds, the answer is a rejection or None. It raises only a TypeError, for a race, a certificate
+or a scenario that is not exactly of its type: a derived class could answer for itself what the checks ask.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from finishproof.domain.certificate import Certificate, ConflictCertificate, ProvenCertificate
-from finishproof.domain.model import MeasurementKind, Race, Scenario, Side, Step, Verdict
+from finishproof.domain.model import MeasurementKind, Race, Scenario, Side, Step, Verdict, require_exact
 
 
 class Reason(Enum):
@@ -55,6 +56,11 @@ class Rejection:
 
 def verify(race: Race, certificate: Certificate) -> Rejection | None:
     """The first reason of section 5.4 that applies to the certificate, or None if it proves its verdict."""
+    require_exact(race, Race, "the race")
+    kind = type(certificate)
+    if kind is not ProvenCertificate and kind is not ConflictCertificate:
+        expected = "ProvenCertificate or ConflictCertificate"
+        raise TypeError(f"a certificate must be of type {expected}, not {kind.__name__}")
     # The checks are lazy, so a later one runs only once every earlier one has passed and may rely on them:
     # weights are added only for known steps, and only scenarios of the right shape are evaluated.
     return next(_rejections(race, certificate), None)
@@ -66,6 +72,8 @@ def verify_scenario(race: Race, scenario: Scenario) -> Rejection | None:
     A single scenario proves no bound, but it proves that the race allows what happens in it, as the
     counterexample of a threshold does (SPEC.md section 7).
     """
+    require_exact(race, Race, "the race")
+    require_exact(scenario, Scenario, "the scenario")
     return next(_single_scenario_rejections(race, scenario), None)
 
 
@@ -84,11 +92,11 @@ def _rejections(race: Race, certificate: Certificate) -> Iterator[Rejection]:
             f"{_shown(race.query.second)}.",
         )
     table = _inequalities(race)
-    if isinstance(certificate, ConflictCertificate):
-        conflict = _Path("conflict", certificate.conflict)
-        yield from _unknown_steps(table, (conflict,))
-        yield from _open_cycle(table, conflict)
-        yield from _cycle_weight(table, conflict)
+    if type(certificate) is ConflictCertificate:
+        conflict = _resolved(table, "conflict", certificate.conflict)
+        yield from _unknown_steps((conflict,))
+        yield from _open_cycle(conflict)
+        yield from _cycle_weight(conflict)
     else:
         yield from _proven_rejections(race, table, certificate)
 
@@ -158,39 +166,48 @@ def _add(
     table[(kind, id_, Side.LOWER)] = _Inequality(y, x, -lo)
 
 
-def _inequality(table: _Table, step: Step) -> _Inequality | None:
-    return table.get((step.kind, step.id, step.side))
-
-
 # Chains and conflicts
 
 
 @dataclass(frozen=True, slots=True)
 class _Path:
-    """A chain or a conflict, under the name that a detail calls it."""
+    """A chain or a conflict, under the name that a detail calls it, with its steps looked up once.
+
+    `inequalities` are those of the known steps in their order, and `unknown` holds the position and the step
+    of each step that the race does not have. Continuity and weight are checked only when `unknown` is empty,
+    and then both on this one sequence, so that they cannot judge different inequalities.
+    """
 
     name: str
-    steps: tuple[Step, ...]
+    inequalities: tuple[_Inequality, ...]
+    unknown: tuple[tuple[int, Step], ...]
 
 
-def _unknown_steps(table: _Table, paths: Sequence[_Path]) -> Iterator[Rejection]:
+def _resolved(table: _Table, name: str, steps: Sequence[Step]) -> _Path:
+    inequalities: list[_Inequality] = []
+    unknown: list[tuple[int, Step]] = []
+    for position, step in enumerate(steps, start=1):
+        inequality = table.get((step.kind, step.id, step.side))
+        if inequality is None:
+            unknown.append((position, step))
+        else:
+            inequalities.append(inequality)
+    return _Path(name, tuple(inequalities), tuple(unknown))
+
+
+def _unknown_steps(paths: Sequence[_Path]) -> Iterator[Rejection]:
     for path in paths:
-        for position, step in enumerate(path.steps, start=1):
-            if _inequality(table, step) is None:
-                yield Rejection(
-                    Reason.R_UNKNOWN_STEP,
-                    f"Step {position} of the {path.name} names {step.kind.value} {_shown(step.id)}, "
-                    "which the race does not have.",
-                )
+        for position, step in path.unknown:
+            yield Rejection(
+                Reason.R_UNKNOWN_STEP,
+                f"Step {position} of the {path.name} names {step.kind.value} {_shown(step.id)}, "
+                "which the race does not have.",
+            )
 
 
-def _known(table: _Table, path: _Path) -> list[_Inequality]:
-    """The inequalities of the steps of a path whose steps are all known."""
-    return [table[(step.kind, step.id, step.side)] for step in path.steps]
-
-
-def _jump(path: _Path, inequalities: Sequence[_Inequality]) -> str | None:
+def _jump(path: _Path) -> str | None:
     """Where a step does not start where the previous one ended, if anywhere."""
+    inequalities = path.inequalities
     for position in range(1, len(inequalities)):
         ended, starts = inequalities[position - 1].end, inequalities[position].start
         if starts != ended:
@@ -201,16 +218,16 @@ def _jump(path: _Path, inequalities: Sequence[_Inequality]) -> str | None:
     return None
 
 
-def _weight(inequalities: Sequence[_Inequality]) -> int:
-    return sum(inequality.weight for inequality in inequalities)
+def _weight(path: _Path) -> int:
+    return sum(inequality.weight for inequality in path.inequalities)
 
 
-def _open_cycle(table: _Table, conflict: _Path) -> Iterator[Rejection]:
-    inequalities = _known(table, conflict)
+def _open_cycle(conflict: _Path) -> Iterator[Rejection]:
+    inequalities = conflict.inequalities
     if not inequalities:
         yield Rejection(Reason.R_OPEN_CYCLE, "The conflict is empty.")
         return
-    jump = _jump(conflict, inequalities)
+    jump = _jump(conflict)
     if jump is not None:
         yield Rejection(Reason.R_OPEN_CYCLE, jump)
     start, end = inequalities[0].start, inequalities[-1].end
@@ -221,10 +238,12 @@ def _open_cycle(table: _Table, conflict: _Path) -> Iterator[Rejection]:
         )
 
 
-def _cycle_weight(table: _Table, conflict: _Path) -> Iterator[Rejection]:
-    weight = _weight(_known(table, conflict))
+def _cycle_weight(conflict: _Path) -> Iterator[Rejection]:
+    weight = _weight(conflict)
     if weight >= 0:
-        yield Rejection(Reason.R_CYCLE_WEIGHT, f"The conflict adds up to {weight}, which is not negative.")
+        yield Rejection(
+            Reason.R_CYCLE_WEIGHT, f"The conflict adds up to {_number(weight)}, which is not negative."
+        )
 
 
 # The certificate of a consistent race
@@ -233,13 +252,13 @@ def _cycle_weight(table: _Table, conflict: _Path) -> Iterator[Rejection]:
 def _proven_rejections(race: Race, table: _Table, certificate: ProvenCertificate) -> Iterator[Rejection]:
     first, second = _time(race.query.first), _time(race.query.second)
     lower, upper = certificate.gap.lo, certificate.gap.hi
-    lower_chain = _Path("lower chain", certificate.chains.lower)
-    upper_chain = _Path("upper chain", certificate.chains.upper)
-    yield from _unknown_steps(table, (lower_chain, upper_chain))
-    yield from _broken_chain(table, lower_chain, second, first)
-    yield from _broken_chain(table, upper_chain, first, second)
-    yield from _chain_weight(table, lower_chain, -lower, f"the claimed lower bound {lower}")
-    yield from _chain_weight(table, upper_chain, upper, f"the claimed upper bound {upper}")
+    lower_chain = _resolved(table, "lower chain", certificate.chains.lower)
+    upper_chain = _resolved(table, "upper chain", certificate.chains.upper)
+    yield from _unknown_steps((lower_chain, upper_chain))
+    yield from _broken_chain(lower_chain, second, first)
+    yield from _broken_chain(upper_chain, first, second)
+    yield from _chain_weight(lower_chain, -lower, f"the claimed lower bound {_number(lower)}")
+    yield from _chain_weight(upper_chain, upper, f"the claimed upper bound {_number(upper)}")
     scenarios = _scenarios(certificate)
     for name, scenario in scenarios:
         yield from _scenario_shape(race, name, scenario)
@@ -251,8 +270,8 @@ def _proven_rejections(race: Race, table: _Table, certificate: ProvenCertificate
     yield from _verdict(certificate)
 
 
-def _broken_chain(table: _Table, chain: _Path, start: _Node, end: _Node) -> Iterator[Rejection]:
-    inequalities = _known(table, chain)
+def _broken_chain(chain: _Path, start: _Node, end: _Node) -> Iterator[Rejection]:
+    inequalities = chain.inequalities
     if not inequalities:
         yield Rejection(Reason.R_BROKEN_CHAIN, f"The {chain.name} is empty.")
         return
@@ -261,7 +280,7 @@ def _broken_chain(table: _Table, chain: _Path, start: _Node, end: _Node) -> Iter
             Reason.R_BROKEN_CHAIN,
             f"The {chain.name} starts at {_node(inequalities[0].start)} instead of {_node(start)}.",
         )
-    jump = _jump(chain, inequalities)
+    jump = _jump(chain)
     if jump is not None:
         yield Rejection(Reason.R_BROKEN_CHAIN, jump)
     if inequalities[-1].end != end:
@@ -271,12 +290,13 @@ def _broken_chain(table: _Table, chain: _Path, start: _Node, end: _Node) -> Iter
         )
 
 
-def _chain_weight(table: _Table, chain: _Path, needed: int, claim: str) -> Iterator[Rejection]:
-    weight = _weight(_known(table, chain))
+def _chain_weight(chain: _Path, needed: int, claim: str) -> Iterator[Rejection]:
+    weight = _weight(chain)
     if weight != needed:
         yield Rejection(
             Reason.R_CHAIN_WEIGHT,
-            f"The {chain.name} adds up to {weight}, but {claim} needs a weight of {needed}.",
+            f"The {chain.name} adds up to {_number(weight)}, "
+            f"but {claim} needs a weight of {_number(needed)}.",
         )
 
 
@@ -337,28 +357,27 @@ def _scenario_violation(race: Race, name: str, scenario: Scenario) -> Iterator[R
 def _violation(name: str, measurement: str, difference: str, value: int, lo: int, hi: int) -> Rejection:
     return Rejection(
         Reason.R_SCENARIO_VIOLATION,
-        f"The {name} breaks {measurement}: {difference} = {value} is outside [{lo}, {hi}].",
+        f"The {name} breaks {measurement}: {difference} = {_number(value)} is outside {_interval(lo, hi)}.",
     )
 
 
 def _scenario_gap(race: Race, name: str, scenario: Scenario, needed: int) -> Iterator[Rejection]:
     gap = scenario.times[race.query.second] - scenario.times[race.query.first]
     if gap != needed:
-        yield Rejection(Reason.R_SCENARIO_GAP, f"The {name} has gap {gap} instead of {needed}.")
+        yield Rejection(
+            Reason.R_SCENARIO_GAP, f"The {name} has gap {_number(gap)} instead of {_number(needed)}."
+        )
 
 
 def _tie(certificate: ProvenCertificate) -> Iterator[Rejection]:
     lower, upper = certificate.gap.lo, certificate.gap.hi
     possible = lower <= 0 <= upper
     present = certificate.scenarios.tie is not None
+    gap = _interval(lower, upper)
     if possible and not present:
-        yield Rejection(
-            Reason.R_TIE, f"The tie scenario is missing, although the gap [{lower}, {upper}] allows a tie."
-        )
+        yield Rejection(Reason.R_TIE, f"The tie scenario is missing, although the gap {gap} allows a tie.")
     if present and not possible:
-        yield Rejection(
-            Reason.R_TIE, f"The tie scenario is present, although the gap [{lower}, {upper}] allows no tie."
-        )
+        yield Rejection(Reason.R_TIE, f"The tie scenario is present, although the gap {gap} allows no tie.")
 
 
 # The verdict, from the table of section 4. verdict.py holds the same table for the audit; it is written
@@ -372,7 +391,7 @@ def _verdict(certificate: ProvenCertificate) -> Iterator[Rejection]:
         expected = "no verdict" if follows is None else follows.value
         yield Rejection(
             Reason.R_VERDICT,
-            f"The gap [{lower}, {upper}] gives {expected}, "
+            f"The gap {_interval(lower, upper)} gives {expected}, "
             f"but the certificate claims {certificate.verdict.value}.",
         )
 
@@ -398,6 +417,7 @@ def _verdict_of(lower: int, upper: int) -> Verdict | None:
 
 
 _SHOWN_LENGTH = 40
+_SHOWN_DIGITS = 20
 
 
 def _shown(name: str) -> str:
@@ -407,6 +427,30 @@ def _shown(name: str) -> str:
     if len(escaped) > _SHOWN_LENGTH:
         escaped = escaped[: _SHOWN_LENGTH - 3] + "..."
     return f"'{escaped}'"
+
+
+def _number(value: int) -> str:
+    """The number in full up to 20 digits, and beyond that its sign and number of digits: Python refuses to
+    write an integer of more than a few thousand digits as text, and nobody reads one of twenty."""
+    magnitude = abs(value)
+    if magnitude < 10**_SHOWN_DIGITS:
+        return str(value)
+    sign = "-" if value < 0 else "+"
+    return f"{sign}({_digits(magnitude)} digits)"
+
+
+def _digits(magnitude: int) -> int:
+    """The number of decimal digits of a positive integer, counted without writing it as text."""
+    # 30102 / 100000 is a little less than log10(2), so the estimate never exceeds the count, and with
+    # 10**(estimate - 1) <= magnitude the loop stops exactly at it.
+    digits = (magnitude.bit_length() - 1) * 30102 // 100000 + 1
+    while 10**digits <= magnitude:
+        digits += 1
+    return digits
+
+
+def _interval(lo: int, hi: int) -> str:
+    return f"[{_number(lo)}, {_number(hi)}]"
 
 
 def _node(node: _Node) -> str:

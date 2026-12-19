@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
@@ -191,3 +192,59 @@ def test_the_certificate_types_load_none_of_the_modules_the_verifier_must_not_re
     assert "finishproof.domain.certificate" in loaded
     forbidden = {"solver", "constraints", "verdict", "threshold", "certify"}
     assert [name for name in loaded if forbidden & set(name.split("."))] == []
+
+
+# Plain data only, as in the model: a part of another type could answer comparisons as it likes.
+
+
+def refused(kind: Callable[..., object], *values: object) -> None:
+    with pytest.raises(TypeError):
+        kind(*values)
+
+
+def test_chains_and_conflicts_take_only_steps_of_the_model() -> None:
+    as_words = {"kind": "sync", "id": "s1", "side": "upper"}
+    refused(Chains, (*CHAIN, as_words), CHAIN)
+    refused(Chains, CHAIN, (None,))
+    refused(ConflictCertificate, Query("A", "B"), (as_words,))
+
+
+def test_the_scenarios_of_a_certificate_take_only_scenarios_and_a_missing_tie() -> None:
+    as_dictionary = {"corrections": {"left": 2, "right": 0}, "times": {"A": 10003, "B": 10004}}
+    refused(Scenarios, as_dictionary, SCENARIO, None)
+    refused(Scenarios, SCENARIO, as_dictionary, None)
+    refused(Scenarios, SCENARIO, SCENARIO, as_dictionary)
+    assert Scenarios(SCENARIO, SCENARIO, None).tie is None
+
+
+@pytest.mark.parametrize(
+    "position",
+    [
+        pytest.param(0, id="query as a tuple"),
+        pytest.param(1, id="verdict as its word"),
+        pytest.param(2, id="gap as a tuple"),
+        pytest.param(3, id="chains as a tuple"),
+        pytest.param(4, id="scenarios as a tuple"),
+    ],
+)
+def test_a_certificate_with_bounds_takes_only_parts_of_their_own_types(position: int) -> None:
+    parts: list[object] = [
+        Query("A", "B"),
+        Verdict.A_PROVEN,
+        Interval(1, 9),
+        Chains(CHAIN, CHAIN),
+        Scenarios(SCENARIO, SCENARIO, None),
+    ]
+    ProvenCertificate(*parts)  # type: ignore[arg-type]
+    plain = [("A", "B"), "A_PROVEN", (1, 9), (CHAIN, CHAIN), (SCENARIO, SCENARIO, None)]
+    parts[position] = plain[position]
+    refused(ProvenCertificate, *parts)
+
+
+def test_a_conflict_certificate_takes_only_a_query_of_the_model() -> None:
+    refused(ConflictCertificate, ("A", "B"), CHAIN)
+
+
+def test_the_certificate_types_are_marked_final() -> None:
+    for kind in (Chains, Scenarios, ProvenCertificate, ConflictCertificate):
+        assert getattr(kind, "__final__", False) is True, kind.__name__

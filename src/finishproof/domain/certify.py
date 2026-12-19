@@ -13,19 +13,22 @@ from finishproof.domain.certificate import (
     ProvenCertificate,
     Scenarios,
 )
-from finishproof.domain.model import Interval, Race
+from finishproof.domain.model import Interval, Race, require_exact
 from finishproof.domain.solver import Conflict, Solution
 from finishproof.domain.verdict import classify
 
 
 def certify(race: Race, outcome: Solution | Conflict) -> Certificate:
     """The certificate of SPEC.md section 5 for the outcome that the solver found for this race."""
-    if isinstance(outcome, Conflict):
+    require_exact(race, Race, "the race")
+    if type(outcome) is Conflict:
         return ConflictCertificate(race.query, outcome.chain)
+    require_exact(outcome, Solution, "the solution")
+    gap = Interval(outcome.lower, outcome.upper)
     return ProvenCertificate(
         query=race.query,
-        verdict=classify(outcome.lower, outcome.upper),
-        gap=Interval(outcome.lower, outcome.upper),
+        verdict=classify(gap.lo, gap.hi),
+        gap=gap,
         chains=Chains(lower=outcome.lower_chain, upper=outcome.upper_chain),
         scenarios=Scenarios(
             lower=outcome.lower_scenario, upper=outcome.upper_scenario, tie=outcome.tie_scenario

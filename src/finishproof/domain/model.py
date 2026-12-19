@@ -3,6 +3,8 @@
 A `Race` checks the rules of the race as a whole when it is created, so an invalid race cannot exist.
 Sizes, the limit on numbers, the syntax of identifiers and JSON types belong to the reader of the race file:
 races built for a threshold search have intervals wider than a file may contain.
+
+Every type takes plain data only, checked by `require_exact`, and none is meant to be subclassed.
 """
 
 from __future__ import annotations
@@ -11,10 +13,26 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from types import MappingProxyType
+from typing import final
 
 Location = tuple[str | int, ...]
 
+# No two corrections allowed in a race file can differ by more (sections 3.1 and 7).
+LARGEST_K = 2_000_000_000_000
 
+
+def require_exact(value: object, expected: type, what: str) -> None:
+    """TypeError unless the type of the value is `expected` itself.
+
+    A subclass can redefine comparison, hashing and arithmetic, so it is refused even where it would pass for
+    its base: an int whose != always answers False, or a str whose hash changes between two look-ups, would
+    let a false certificate through. bool is a subclass of int and is refused with it.
+    """
+    if type(value) is not expected:
+        raise TypeError(f"{what} must be of type {expected.__name__}, not {type(value).__name__}")
+
+
+@final
 @dataclass(frozen=True, slots=True)
 class Interval:
     """The closed interval from `lo` to `hi`."""
@@ -22,13 +40,23 @@ class Interval:
     lo: int
     hi: int
 
+    def __post_init__(self) -> None:
+        require_exact(self.lo, int, "the lower end of an interval")
+        require_exact(self.hi, int, "the upper end of an interval")
 
+
+@final
 @dataclass(frozen=True, slots=True)
 class Clock:
     id: str
     correction: Interval
 
+    def __post_init__(self) -> None:
+        require_exact(self.id, str, "the id of a clock")
+        require_exact(self.correction, Interval, "the correction of a clock")
 
+
+@final
 @dataclass(frozen=True, slots=True)
 class Observation:
     id: str
@@ -37,7 +65,15 @@ class Observation:
     reading: int
     error: int
 
+    def __post_init__(self) -> None:
+        require_exact(self.id, str, "the id of an observation")
+        require_exact(self.event, str, "the event of an observation")
+        require_exact(self.clock, str, "the clock of an observation")
+        require_exact(self.reading, int, "the reading of an observation")
+        require_exact(self.error, int, "the error of an observation")
 
+
+@final
 @dataclass(frozen=True, slots=True)
 class Sync:
     """`range` bounds C(target) - C(source); the race file calls the two clocks `from` and `to`."""
@@ -47,7 +83,14 @@ class Sync:
     target: str
     range: Interval
 
+    def __post_init__(self) -> None:
+        require_exact(self.id, str, "the id of a sync")
+        require_exact(self.source, str, "the clock a sync is from")
+        require_exact(self.target, str, "the clock a sync is to")
+        require_exact(self.range, Interval, "the range of a sync")
 
+
+@final
 @dataclass(frozen=True, slots=True)
 class Query:
     """The gap is T(second) - T(first): positive when the first event finished first."""
@@ -55,7 +98,12 @@ class Query:
     first: str
     second: str
 
+    def __post_init__(self) -> None:
+        require_exact(self.first, str, "the first event of a query")
+        require_exact(self.second, str, "the second event of a query")
 
+
+@final
 @dataclass(frozen=True, slots=True)
 class Scenario:
     """Corrections by clock and event times by event."""
@@ -66,8 +114,20 @@ class Scenario:
     def __post_init__(self) -> None:
         # Read-only copies: neither whoever receives the scenario nor whoever built it from a dictionary can
         # change it afterwards, so a finished report stays as it was checked.
-        object.__setattr__(self, "corrections", MappingProxyType(dict(self.corrections)))
-        object.__setattr__(self, "times", MappingProxyType(dict(self.times)))
+        object.__setattr__(self, "corrections", _plain_values(self.corrections, "correction"))
+        object.__setattr__(self, "times", _plain_values(self.times, "time"))
+
+
+def _plain_values(named: Mapping[str, int], what: str) -> Mapping[str, int]:
+    """A read-only copy, whose names and values are checked after copying: whatever the mapping that was
+    passed in does, the copy holds exactly what was checked."""
+    if not isinstance(named, Mapping):
+        raise TypeError(f"the {what}s of a scenario must be a mapping, not {type(named).__name__}")
+    copied = dict(named)
+    for name, value in copied.items():
+        require_exact(name, str, f"the name of a {what}")
+        require_exact(value, int, f"a {what}")
+    return MappingProxyType(copied)
 
 
 class Verdict(Enum):
@@ -91,6 +151,7 @@ class Side(Enum):
     LOWER = "lower"
 
 
+@final
 @dataclass(frozen=True, slots=True)
 class Step:
     """One of the two inequalities of a measurement."""
@@ -98,6 +159,11 @@ class Step:
     kind: MeasurementKind
     id: str
     side: Side
+
+    def __post_init__(self) -> None:
+        require_exact(self.kind, MeasurementKind, "the kind of a step")
+        require_exact(self.id, str, "the id of a step")
+        require_exact(self.side, Side, "the side of a step")
 
 
 class RaceRule(Enum):
@@ -127,6 +193,7 @@ class UnknownSyncError(Exception):
         self.sync_id = sync_id
 
 
+@final
 @dataclass(frozen=True, slots=True)
 class Race:
     clocks: tuple[Clock, ...]
@@ -139,6 +206,13 @@ class Race:
         object.__setattr__(self, "clocks", tuple(self.clocks))
         object.__setattr__(self, "observations", tuple(self.observations))
         object.__setattr__(self, "syncs", tuple(self.syncs))
+        for clock in self.clocks:
+            require_exact(clock, Clock, "a clock")
+        for observation in self.observations:
+            require_exact(observation, Observation, "an observation")
+        for sync in self.syncs:
+            require_exact(sync, Sync, "a sync")
+        require_exact(self.query, Query, "the query")
         _check(self)
 
     @property
@@ -148,6 +222,8 @@ class Race:
 
     def with_sync_limit(self, sync_id: str, k: int) -> Race:
         """The same race with the range of that sync replaced by [-k, k]."""
+        require_exact(sync_id, str, "the id of a sync")
+        require_exact(k, int, "the limit of a sync")
         for index, sync in enumerate(self.syncs):
             if sync.id == sync_id:
                 limited = (replace(sync, range=Interval(-k, k)),)

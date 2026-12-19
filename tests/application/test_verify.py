@@ -89,3 +89,25 @@ def test_an_assumption_about_a_sync_that_the_race_does_not_have_is_an_unknown_sy
     with pytest.raises(UnknownSyncError) as raised:
         verify(race_, audit(race_).certificate, Assumption("s2", 2))
     assert raised.value.sync_id == "s2"
+
+
+class ConflictClaimingA(ConflictCertificate):  # type: ignore[misc]
+    """A valid conflict that names another verdict than INCONSISTENT."""
+
+    @property
+    def verdict(self) -> Verdict:
+        return Verdict.A_PROVEN
+
+
+def test_a_subclass_of_a_conflict_certificate_naming_another_verdict_is_refused_and_never_reported() -> None:
+    race_ = photo_finish(10, 12)
+    certificate = audit(race_).certificate
+    assert isinstance(certificate, ConflictCertificate)
+    claiming = ConflictClaimingA(certificate.query, certificate.conflict)
+    with pytest.raises(TypeError):
+        verify(race_, claiming)
+
+
+def test_verify_requires_a_certificate_before_reading_its_verdict() -> None:
+    with pytest.raises(TypeError):
+        verify(photo_finish(), None)  # type: ignore[arg-type]

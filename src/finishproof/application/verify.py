@@ -29,4 +29,5 @@ def verify(race: Race, certificate: Certificate, assumption: Assumption | None =
 
     UnknownSyncError if the assumption names a sync that the race does not have.
     """
-    return VerifyReport(certificate.verdict, check(assumed(race, assumption), certificate), assumption)
+    rejection = check(assumed(race, assumption), certificate)
+    return VerifyReport(certificate.verdict, rejection, assumption)

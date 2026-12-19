@@ -11,11 +11,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from finishproof.application.assumption import require_k
 from finishproof.application.audit import InternalError
 from finishproof.domain.certificate import Certificate, ConflictCertificate
 from finishproof.domain.certify import certify
-from finishproof.domain.model import Race, Verdict
-from finishproof.domain.threshold import LARGEST_K, Counterexample, Threshold, ThresholdResult, find_threshold
+from finishproof.domain.model import LARGEST_K, Race, Verdict, require_exact
+from finishproof.domain.solver import Conflict
+from finishproof.domain.threshold import Counterexample, Threshold, ThresholdResult, find_threshold
 from finishproof.domain.verifier import Rejection, verify, verify_scenario
 
 Finder = Callable[[Race, str], Threshold]
@@ -56,9 +58,19 @@ def threshold(race: Race, sync_id: str, *, finder: Finder = find_threshold) -> T
     InternalError if a check of the answer fails; UnknownSyncError if the race has no sync with this
     identifier.
     """
+    require_exact(race, Race, "the race")
+    require_exact(sync_id, str, "the id of a sync")
     found = finder(race, sync_id)
+    try:
+        return _checked_report(race, sync_id, found)
+    except (TypeError, ValueError) as error:
+        raise InternalError(f"the threshold search gave invalid evidence: {error}") from error
+
+
+def _checked_report(race: Race, sync_id: str, found: Threshold) -> ThresholdReport:
+    _check_values(found)
     _check_parts(found)
-    certificate = _certificate(found)
+    certificate = certify(found.evidence_race, found.evidence)
     _check_verified(race, sync_id, found.evidence_k, certificate, "certificate")
     _check_winner(race, found, certificate)
     _check_counterexample(race, sync_id, found)
@@ -76,6 +88,23 @@ def threshold(race: Race, sync_id: str, *, finder: Finder = find_threshold) -> T
     )
 
 
+def _check_values(found: Threshold) -> None:
+    """Check types and limits before comparing a finder's values or doing arithmetic with them."""
+    require_exact(found, Threshold, "the threshold")
+    require_exact(found.result, ThresholdResult, "the threshold result")
+    if found.winner is not None:
+        require_exact(found.winner, str, "the winner")
+    require_k(found.evidence_k)
+    if found.k is not None:
+        require_k(found.k)
+    if found.smallest_consistent_k is not None:
+        require_k(found.smallest_consistent_k)
+    if found.counterexample is not None:
+        require_exact(found.counterexample, Counterexample, "the counterexample")
+        require_k(found.counterexample.k)
+        require_exact(found.counterexample.gap, int, "the gap of the counterexample")
+
+
 def _check_parts(found: Threshold) -> None:
     present = (
         found.winner is not None,
@@ -85,29 +114,18 @@ def _check_parts(found: Threshold) -> None:
     )
     if present != _CARRIES[found.result]:
         raise InternalError(f"the threshold search answered {found.result.value} with the wrong parts")
-    if found.k is not None and not 0 <= found.k < LARGEST_K:
-        raise InternalError(f"the threshold search answered k = {found.k}, outside [0, {LARGEST_K - 1}]")
-    smallest = found.smallest_consistent_k
-    if smallest is not None and not 0 <= smallest <= LARGEST_K:
-        raise InternalError(f"the threshold search answered smallest consistent k = {smallest}")
+    if found.k == LARGEST_K:
+        raise InternalError("an AT_MOST threshold must allow a counterexample at the next k")
     about = {
         ThresholdResult.ALWAYS: LARGEST_K,
         ThresholdResult.AT_MOST: found.k,
-        ThresholdResult.NEVER: smallest,
+        ThresholdResult.NEVER: found.smallest_consistent_k,
         ThresholdResult.INCONSISTENT: LARGEST_K,
     }[found.result]
     if found.evidence_k != about:
         raise InternalError(
             f"the evidence for {found.result.value} is about k = {found.evidence_k} instead of k = {about}"
         )
-
-
-def _certificate(found: Threshold) -> Certificate:
-    try:
-        return certify(found.evidence_race, found.evidence)
-    except ValueError as error:
-        # Bounds that cross have no verdict, so no certificate can be written for the verifier to reject.
-        raise InternalError(f"the threshold search gave bounds without a verdict: {error}") from error
 
 
 def _check_verified(race: Race, sync_id: str, k: int, certificate: Certificate, name: str) -> None:
@@ -122,7 +140,7 @@ def _rejected(what: str, rejection: Rejection) -> InternalError:
 
 
 def _check_winner(race: Race, found: Threshold, certificate: Certificate) -> None:
-    if isinstance(certificate, ConflictCertificate) is not (found.result is ThresholdResult.INCONSISTENT):
+    if (type(certificate) is ConflictCertificate) is not (found.result is ThresholdResult.INCONSISTENT):
         raise InternalError(f"the certificate does not have the variant that {found.result.value} needs")
     # For NEVER the verified certificate shows a scenario without a winner at the smallest consistent k, and
     # at every larger k that scenario remains one.
@@ -178,6 +196,7 @@ def _checked_conflict_below(race: Race, sync_id: str, found: Threshold) -> Confl
         return None
     if found.conflict_below is None:
         raise InternalError(f"the smallest consistent k = {smallest} comes without a conflict below it")
+    require_exact(found.conflict_below, Conflict, "the conflict below the smallest consistent k")
     certificate = ConflictCertificate(race.query, found.conflict_below.chain)
     _check_verified(race, sync_id, smallest - 1, certificate, "conflict")
     return certificate

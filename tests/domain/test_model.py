@@ -5,8 +5,9 @@ Locations use the field names of the race file, so the list of syncs is `sync`, 
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import FrozenInstanceError
+from decimal import Decimal
 
 import pytest
 
@@ -21,6 +22,7 @@ from finishproof.domain.model import (
     RaceRuleError,
     Scenario,
     Side,
+    Step,
     Sync,
     UnknownSyncError,
     Verdict,
@@ -435,3 +437,156 @@ def test_with_sync_limit_below_zero_gives_an_empty_range_which_is_an_interval_er
     with pytest.raises(RaceRuleError) as caught:
         TWO_SYNCS.with_sync_limit("s2", -1)
     assert (caught.value.rule, caught.value.location) == (RaceRule.INTERVAL, ("sync", 1, "range"))
+
+
+# Plain data only. A subclass can redefine comparison, hashing or arithmetic, and the review got false
+# certificates accepted with such values, so every field takes its exact type and nothing derived from it.
+
+
+class NeverUnequal(int):
+    """An integer for which `!=` always answers False."""
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = int.__hash__
+
+
+class ShiftingHash(str):
+    """A string whose hash changes from one look-up to the next."""
+
+    calls = 0
+
+    def __hash__(self) -> int:
+        ShiftingHash.calls += 1
+        return ShiftingHash.calls
+
+
+NOT_INTEGERS = [
+    pytest.param(True, id="True"),
+    pytest.param(False, id="False"),
+    pytest.param(NeverUnequal(1), id="int subclass"),
+    pytest.param(Decimal(1), id="Decimal"),
+    pytest.param(1.0, id="float"),
+    pytest.param("1", id="str"),
+    pytest.param(None, id="None"),
+]
+NOT_STRINGS = [
+    pytest.param(ShiftingHash("A"), id="str subclass"),
+    pytest.param(b"A", id="bytes"),
+    pytest.param(1, id="int"),
+    pytest.param(None, id="None"),
+]
+
+
+def refused(kind: Callable[..., object], *values: object) -> None:
+    with pytest.raises(TypeError):
+        kind(*values)
+
+
+@pytest.mark.parametrize("value", NOT_INTEGERS)
+def test_an_interval_takes_only_integers_at_both_ends(value: object) -> None:
+    refused(Interval, value, 1)
+    refused(Interval, 0, value)
+
+
+@pytest.mark.parametrize("value", NOT_INTEGERS)
+def test_an_observation_takes_only_integers_for_its_reading_and_its_error(value: object) -> None:
+    refused(Observation, "o1", "A", "c", value, 0)
+    refused(Observation, "o1", "A", "c", 0, value)
+
+
+@pytest.mark.parametrize("value", NOT_STRINGS)
+@pytest.mark.parametrize(
+    ("kind", "values"),
+    [
+        pytest.param(Clock, (Interval(0, 0),), id="clock id"),
+        pytest.param(Observation, ("A", "c", 0, 0), id="observation id"),
+        pytest.param(Sync, ("l", "r", Interval(0, 0)), id="sync id"),
+        pytest.param(Query, ("B",), id="first event of the query"),
+    ],
+)
+def test_the_first_name_of_each_type_takes_only_a_string(
+    kind: Callable[..., object], values: tuple[object, ...], value: object
+) -> None:
+    refused(kind, value, *values)
+
+
+@pytest.mark.parametrize("value", NOT_STRINGS)
+def test_every_other_name_of_the_model_takes_only_a_string(value: object) -> None:
+    refused(Observation, "o1", value, "c", 0, 0)
+    refused(Observation, "o1", "A", value, 0, 0)
+    refused(Sync, "s1", value, "r", Interval(0, 0))
+    refused(Sync, "s1", "l", value, Interval(0, 0))
+    refused(Query, "A", value)
+    refused(Step, MeasurementKind.SYNC, value, Side.UPPER)
+
+
+class WiderInterval(Interval):  # type: ignore[misc]
+    """An interval with something added, which the model has no use for."""
+
+    @property
+    def width(self) -> int:
+        return self.hi - self.lo + 1
+
+
+@pytest.mark.parametrize(
+    "correction",
+    [
+        pytest.param((0, 0), id="tuple"),
+        pytest.param([0, 0], id="list"),
+        pytest.param(WiderInterval(0, 0), id="subclass"),
+    ],
+)
+def test_a_clock_and_a_sync_take_only_an_interval_of_the_model(correction: object) -> None:
+    refused(Clock, "c", correction)
+    refused(Sync, "s1", "l", "r", correction)
+
+
+def test_a_step_takes_only_the_enums_of_its_kind_and_side() -> None:
+    refused(Step, "sync", "s1", Side.UPPER)
+    refused(Step, MeasurementKind.SYNC, "s1", "upper")
+    refused(Step, Side.UPPER, "s1", MeasurementKind.SYNC)
+
+
+@pytest.mark.parametrize("value", NOT_INTEGERS)
+def test_a_scenario_takes_only_integers_as_values(value: object) -> None:
+    refused(Scenario, {"c": value}, {"A": 0})
+    refused(Scenario, {"c": 0}, {"A": value})
+
+
+@pytest.mark.parametrize("name", NOT_STRINGS)
+def test_a_scenario_takes_only_strings_as_names(name: object) -> None:
+    refused(Scenario, {name: 0}, {"A": 0})
+    refused(Scenario, {"c": 0}, {name: 0})
+
+
+@pytest.mark.parametrize(
+    "values", [pytest.param([("c", 0)], id="list of pairs"), pytest.param(None, id="None")]
+)
+def test_a_scenario_takes_only_mappings(values: object) -> None:
+    refused(Scenario, values, {"A": 0})
+    refused(Scenario, {"c": 0}, values)
+
+
+def test_a_race_takes_only_clocks_observations_syncs_and_a_query_of_the_model() -> None:
+    valid = photo_finish()
+    refused(Race, ((-2, 2),), valid.observations, valid.syncs, valid.query)
+    refused(Race, valid.clocks, (*valid.observations, "o3"), valid.syncs, valid.query)
+    refused(Race, valid.clocks, valid.observations, (None,), valid.query)
+    refused(Race, valid.clocks, valid.observations, valid.syncs, ("A", "B"))
+
+
+@pytest.mark.parametrize("k", NOT_INTEGERS)
+def test_with_sync_limit_takes_only_an_integer_limit(k: object) -> None:
+    refused(photo_finish().with_sync_limit, "s1", k)
+
+
+@pytest.mark.parametrize("sync_id", NOT_STRINGS)
+def test_with_sync_limit_takes_only_a_string_as_the_sync(sync_id: object) -> None:
+    refused(photo_finish().with_sync_limit, sync_id, 1)
+
+
+def test_the_types_of_the_model_are_marked_final() -> None:
+    for kind in (Interval, Clock, Observation, Sync, Query, Scenario, Step, Race):
+        assert getattr(kind, "__final__", False) is True, kind.__name__

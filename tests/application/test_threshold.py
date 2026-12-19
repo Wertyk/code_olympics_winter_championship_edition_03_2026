@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from decimal import Decimal
 
 import pytest
 
@@ -159,6 +160,13 @@ def test_a_sync_that_the_race_does_not_have_is_an_unknown_sync(sync_id: str) -> 
     assert raised.value.sync_id == sync_id
 
 
+def test_wrong_arguments_of_threshold_raise_type_errors() -> None:
+    with pytest.raises(TypeError):
+        threshold(None, "s1")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        threshold(photo_finish(), None)  # type: ignore[arg-type]
+
+
 # The use case checks the answer
 
 
@@ -181,6 +189,68 @@ def solved_at(race_: Race, k: int) -> Solution:
     outcome = solve(race_.with_sync_limit("s1", k))
     assert isinstance(outcome, Solution)
     return outcome
+
+
+def with_wrong_k(field: str, value: object) -> Finder:
+    def changed(_: Race, __: str, real: Threshold) -> Threshold:
+        if field == "counterexample":
+            assert real.counterexample is not None
+            return replace(real, counterexample=replace(real.counterexample, k=value))
+        return replace(real, **{field: value})
+
+    return broken(changed)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("k", Decimal(4)),
+        ("evidence_k", Decimal(4)),
+        ("smallest_consistent_k", Decimal(3)),
+        ("smallest_consistent_k", 3.5),
+        ("smallest_consistent_k", False),
+        ("counterexample", Decimal(5)),
+    ],
+)
+def test_every_k_returned_by_the_finder_must_be_a_plain_integer(field: str, value: object) -> None:
+    error = internal_error(late_right_clock(), with_wrong_k(field, value))
+    assert isinstance(error.__cause__, TypeError)
+
+
+@pytest.mark.parametrize("field", ["k", "evidence_k", "smallest_consistent_k", "counterexample"])
+@pytest.mark.parametrize("value", [-1, LARGEST_K + 1, pytest.param(10**5000, id="5001 digits")])
+def test_every_k_out_of_range_in_the_answer_is_an_internal_error(field: str, value: int) -> None:
+    error = internal_error(late_right_clock(), with_wrong_k(field, value))
+    assert isinstance(error.__cause__, ValueError)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda real: replace(real, evidence=replace(real.evidence, upper=True)), id="bound"),
+        pytest.param(lambda real: replace(real, result="AT_MOST"), id="result"),
+        pytest.param(lambda real: replace(real, winner=1), id="winner"),
+        pytest.param(lambda real: replace(real, evidence_race=None), id="race"),
+        pytest.param(lambda real: replace(real, counterexample={}), id="counterexample"),
+        pytest.param(
+            lambda real: replace(real, counterexample=replace(real.counterexample, gap=False)),
+            id="counterexample gap",
+        ),
+        pytest.param(lambda real: replace(real, smallest_consistent_scenario={}), id="first scenario"),
+        pytest.param(
+            lambda real: replace(real, counterexample=replace(real.counterexample, scenario={})),
+            id="counterexample scenario",
+        ),
+        pytest.param(
+            lambda real: replace(real, conflict_below=replace(real.conflict_below, chain=(None,))),
+            id="conflict step",
+        ),
+        pytest.param(lambda real: None, id="missing answer"),
+    ],
+)
+def test_ill_typed_finder_evidence_is_an_internal_error(change: Callable[[Threshold], Threshold]) -> None:
+    error = internal_error(late_right_clock(), broken(lambda _, __, real: change(real)))
+    assert isinstance(error.__cause__, TypeError)
 
 
 def test_a_smallest_consistent_k_one_too_high_is_noticed_by_its_conflict() -> None:

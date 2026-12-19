@@ -16,13 +16,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
-from finishproof.domain.model import Race, Scenario, Verdict
+from finishproof.domain.model import LARGEST_K, Race, Scenario, Verdict
 from finishproof.domain.solver import Conflict, Solution, solve
 from finishproof.domain.verdict import classify
-
-# No two corrections of a race file differ by more, so at this k the sync restricts nothing: the race at
-# LARGEST_K is the race without the sync, and no larger k needs to be considered.
-LARGEST_K = 2_000_000_000_000
 
 
 class ThresholdResult(Enum):

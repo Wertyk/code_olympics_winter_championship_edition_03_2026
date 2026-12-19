@@ -91,6 +91,31 @@ def test_a_solver_whose_lower_bound_exceeds_its_upper_bound_makes_the_audit_rais
     assert raised.value.rejection is None
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda one: replace(one, lower=True), id="boolean bound"),
+        pytest.param(lambda one: replace(one, lower_chain=("o2",)), id="wrong step"),
+        pytest.param(lambda one: replace(one, upper_scenario=None), id="missing upper scenario"),
+        pytest.param(lambda one: Conflict((None,)), id="wrong conflict step"),
+        pytest.param(lambda one: None, id="missing outcome"),
+    ],
+)
+def test_ill_typed_solver_evidence_is_an_internal_error(
+    change: Callable[[Solution], Solution | Conflict],
+) -> None:
+    with pytest.raises(InternalError) as raised:
+        audit(photo_finish(-2, 2), solver=broken(change))
+    assert isinstance(raised.value.__cause__, TypeError)
+
+
+def test_wrong_arguments_of_the_audit_raise_type_errors() -> None:
+    with pytest.raises(TypeError):
+        audit(None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        audit(photo_finish(), ("s1", 2))  # type: ignore[arg-type]
+
+
 def test_the_audit_with_the_real_solver_passed_in_gives_the_same_report_as_without() -> None:
     assert audit(photo_finish(-3, 3), solver=solve) == audit(photo_finish(-3, 3))
 

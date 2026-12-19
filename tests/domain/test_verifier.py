@@ -25,6 +25,7 @@ from finishproof.domain.certify import certify
 from finishproof.domain.model import Interval, MeasurementKind, Query, Race, Scenario, Side, Step, Verdict
 from finishproof.domain.solver import solve
 from finishproof.domain.verifier import Reason, Rejection, verify, verify_scenario
+from finishproof.domain import verifier as verifier_module
 
 from .races import clock, limit_race, observation, photo_finish, race, sync
 
@@ -203,6 +204,15 @@ def test_a_closed_conflict_of_negative_weight_whose_steps_do_not_meet_is_rejecte
     assert found.reason is Reason.R_OPEN_CYCLE
 
 
+def test_a_step_from_an_event_to_a_clock_of_the_same_name_is_an_open_conflict() -> None:
+    seen = [observation("a", "A", "A", 1, 0), observation("b", "B", "A", 2, 0)]
+    race_ = race([clock("A", 0, 0)], seen)
+    conflict = ConflictCertificate(QUERY, (step("observation", "a", "lower"),))
+    found = verify(race_, conflict)
+    assert found is not None
+    assert found.reason is Reason.R_OPEN_CYCLE
+
+
 # One rejection for each reason, in the order of section 5.4
 
 
@@ -252,6 +262,27 @@ def test_a_scenario_that_holds_but_reaches_the_other_bound_is_rejected_for_its_g
     found = rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed)
     assert found.reason is Reason.R_SCENARIO_GAP
     assert {9, 1} <= numbers(found.detail)
+
+
+def test_an_upper_chain_of_weight_11_needs_an_upper_scenario_of_gap_11() -> None:
+    # The round trip along o1 weighs -9999 + 10001 = 2. The scenario still reaches only 9.
+    prefix = (step("observation", "o1", "lower"), step("observation", "o1", "upper"))
+    longer = with_chains(PHOTO_FINISH_K2, upper=prefix + UPPER_CHAIN_K2)
+    changed = replace(longer, gap=Interval(1, 11))
+    found = rejection(photo_finish(-2, 2), PHOTO_FINISH_K2, changed)
+    assert found.reason is Reason.R_SCENARIO_GAP
+    assert {9, 11} <= numbers(found.detail)
+
+
+def test_an_out_of_range_correction_of_a_clock_with_no_observations_is_a_violation() -> None:
+    seen = [observation("a", "A", "p", 0, 0), observation("b", "B", "p", 1, 0)]
+    race_ = race([clock("p", 0, 0), clock("q", 0, 0)], seen)
+    valid = solved(race_)
+    assert isinstance(valid, ProvenCertificate)
+    changed = with_scenarios(valid, lower=scenario({"p": 0, "q": 1}, {"A": 0, "B": 1}))
+    found = rejection(race_, valid, changed)
+    assert found.reason is Reason.R_SCENARIO_VIOLATION
+    assert "q" in found.detail
 
 
 def test_a_missing_tie_scenario_where_a_tie_is_possible_is_rejected() -> None:
@@ -626,3 +657,185 @@ def test_a_scenario_on_its_own_of_the_wrong_shape_is_rejected_for_its_shape_befo
     found = verify_scenario(photo_finish(-2, 2), scenario({"left": 9, "right": 0}, {"A": 10003}))
     assert found is not None
     assert found.reason is Reason.R_SCENARIO_SHAPE
+
+
+# Only the certificate types themselves
+
+
+class ConflictClaimingA(ConflictCertificate):  # type: ignore[misc]
+    """A conflict certificate that names another verdict than INCONSISTENT."""
+
+    @property
+    def verdict(self) -> Verdict:
+        return Verdict.A_PROVEN
+
+
+class DerivedBounds(ProvenCertificate):  # type: ignore[misc]
+    """A certificate with bounds of a derived type, which could redefine whatever the verifier reads."""
+
+
+@pytest.mark.parametrize(
+    ("race_", "certificate"),
+    [
+        pytest.param(photo_finish(10, 12), ConflictClaimingA(QUERY, CONFLICT_6_5), id="conflict"),
+        pytest.param(
+            photo_finish(-2, 2),
+            DerivedBounds(
+                PHOTO_FINISH_K2.query,
+                PHOTO_FINISH_K2.verdict,
+                PHOTO_FINISH_K2.gap,
+                PHOTO_FINISH_K2.chains,
+                PHOTO_FINISH_K2.scenarios,
+            ),
+            id="bounds",
+        ),
+    ],
+)
+def test_a_subclass_of_a_certificate_is_refused_with_a_type_error_however_valid_its_content(
+    race_: Race, certificate: Certificate
+) -> None:
+    with pytest.raises(TypeError):
+        verify(race_, certificate)
+
+
+@pytest.mark.parametrize("race_", [pytest.param(None, id="None"), pytest.param("race", id="text")])
+def test_a_race_that_is_not_a_race_of_the_model_is_refused_with_a_type_error(race_: object) -> None:
+    with pytest.raises(TypeError):
+        verify(race_, PHOTO_FINISH_K2)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        verify_scenario(race_, LOWER_SCENARIO_K2)  # type: ignore[arg-type]
+
+
+def test_a_scenario_on_its_own_that_is_not_a_scenario_of_the_model_is_refused_with_a_type_error() -> None:
+    as_dictionary = {"corrections": {"left": 2, "right": 0}, "times": {"A": 10003, "B": 10004}}
+    with pytest.raises(TypeError):
+        verify_scenario(photo_finish(-2, 2), as_dictionary)  # type: ignore[arg-type]
+
+
+# Each path is resolved once
+
+
+class CountingTable(dict[object, object]):
+    """The table of inequalities of the verifier, counting how often a step is looked up in it."""
+
+    lookups = 0
+
+    def get(self, key: object, default: object = None) -> object:
+        CountingTable.lookups += 1
+        return super().get(key, default)
+
+    def __getitem__(self, key: object) -> object:
+        CountingTable.lookups += 1
+        return super().__getitem__(key)
+
+    def __contains__(self, key: object) -> bool:
+        CountingTable.lookups += 1
+        return super().__contains__(key)
+
+
+@pytest.mark.parametrize(
+    ("race_", "certificate", "steps"),
+    [
+        pytest.param(photo_finish(-2, 2), PHOTO_FINISH_K2, 6, id="accepted chains"),
+        pytest.param(photo_finish(-2, 2), replace(PHOTO_FINISH_K2, gap=Interval(1, 8)), 6, id="wrong weight"),
+        pytest.param(photo_finish(10, 12), CONTRADICTION, 3, id="accepted conflict"),
+        pytest.param(photo_finish(4, 12), CONTRADICTION, 3, id="conflict of weight 0"),
+        pytest.param(
+            photo_finish(10, 12),
+            ConflictCertificate(QUERY, CONFLICT_6_5[1:]),
+            2,
+            id="open conflict",
+        ),
+    ],
+)
+def test_every_step_of_a_chain_or_a_conflict_is_looked_up_once_for_continuity_and_weight_together(
+    monkeypatch: pytest.MonkeyPatch, race_: Race, certificate: Certificate, steps: int
+) -> None:
+    # Continuity and weight are judged on one sequence of inequalities, so they cannot judge different ones.
+    build = verifier_module._inequalities
+    monkeypatch.setattr(verifier_module, "_inequalities", lambda checked: CountingTable(build(checked)))
+    CountingTable.lookups = 0
+    verify(race_, certificate)
+    assert CountingTable.lookups == steps
+
+
+# Numbers of any size
+
+# 5000 digits: Python refuses to write an integer of more than 4300 digits as text.
+HUGE = 10**4999
+
+
+def wide_race() -> Race:
+    """One clock fixed at 0, A read at 0 and B at HUGE with an error of HUGE: the gap is [0, 2 * HUGE]."""
+    seen = [observation("o1", "A", "c", 0, 0), observation("o2", "B", "c", HUGE, HUGE)]
+    return race([clock("c", 0, 0)], seen)
+
+
+def wide_certificate() -> ProvenCertificate:
+    valid = solved(wide_race())
+    assert isinstance(valid, ProvenCertificate)
+    assert valid.gap == Interval(0, 2 * HUGE)
+    return valid
+
+
+def wide_clock() -> Race:
+    """One clock with the correction [-HUGE, HUGE]: its two steps add up to 2 * HUGE."""
+    seen = [observation("o1", "A", "c", 0, 0), observation("o2", "B", "c", 1, 0)]
+    return race([clock("c", -HUGE, HUGE)], seen)
+
+
+HUGE_UPPER_BOUND = replace(PHOTO_FINISH_K2, gap=Interval(1, HUGE))
+HUGE_LOWER_BOUND = replace(PHOTO_FINISH_K2, gap=Interval(-HUGE, 9))
+HUGE_CORRECTION = with_scenarios(
+    PHOTO_FINISH_K2, lower=scenario({"left": -HUGE, "right": 0}, {"A": 10003, "B": 10004})
+)
+AROUND_THE_WIDE_CLOCK = ConflictCertificate(QUERY, (step("clock", "c", "upper"), step("clock", "c", "lower")))
+
+
+@pytest.mark.parametrize(
+    ("race_", "certificate", "reason"),
+    [
+        pytest.param(photo_finish(-2, 2), HUGE_UPPER_BOUND, Reason.R_CHAIN_WEIGHT, id="upper bound"),
+        pytest.param(photo_finish(-2, 2), HUGE_LOWER_BOUND, Reason.R_CHAIN_WEIGHT, id="lower bound"),
+        pytest.param(photo_finish(-2, 2), HUGE_CORRECTION, Reason.R_SCENARIO_VIOLATION, id="scenario value"),
+        pytest.param(wide_clock(), AROUND_THE_WIDE_CLOCK, Reason.R_CYCLE_WEIGHT, id="conflict weight"),
+        pytest.param(
+            wide_race(),
+            with_scenarios(wide_certificate(), lower=wide_certificate().scenarios.upper),
+            Reason.R_SCENARIO_GAP,
+            id="scenario gap",
+        ),
+        pytest.param(wide_race(), with_scenarios(wide_certificate(), tie=None), Reason.R_TIE, id="tie"),
+        pytest.param(
+            wide_race(),
+            replace(wide_certificate(), verdict=Verdict.UNDECIDED),
+            Reason.R_VERDICT,
+            id="verdict",
+        ),
+    ],
+)
+def test_a_number_beyond_20_digits_appears_in_the_detail_as_its_sign_and_its_number_of_digits(
+    race_: Race, certificate: Certificate, reason: Reason
+) -> None:
+    found = verify(race_, certificate)
+    assert found is not None
+    assert found.reason is reason
+    assert found.detail.isascii() and found.detail.isprintable()
+    assert len(found.detail) < 200
+    assert re.search(r"\d{21}", found.detail) is None
+    assert re.search(r"[+-]\D{0,3}5000\D", found.detail) is not None
+
+
+@pytest.mark.parametrize("sign", [1, -1], ids=["positive", "negative"])
+def test_a_number_of_20_digits_appears_in_full_and_one_of_21_digits_by_its_sign_and_number_of_digits(
+    sign: int,
+) -> None:
+    twenty, twenty_one = 10**20 - 1, 10**20
+    full = verify(photo_finish(-2, 2), replace(PHOTO_FINISH_K2, gap=Interval(1, sign * twenty)))
+    assert full is not None
+    assert sign * twenty in numbers(full.detail)
+    cut = verify(photo_finish(-2, 2), replace(PHOTO_FINISH_K2, gap=Interval(1, sign * twenty_one)))
+    assert cut is not None
+    assert re.search(r"\d{21}", cut.detail) is None
+    shown_sign = "+" if sign > 0 else "-"
+    assert re.search(rf"\{shown_sign}\D{{0,3}}21\D", cut.detail) is not None
