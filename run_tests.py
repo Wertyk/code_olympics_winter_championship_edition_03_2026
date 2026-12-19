@@ -2,9 +2,13 @@
 
 Usage: python3 run_tests.py [PYTEST ARGUMENTS]
 
-The environment is .venv next to this file. It is built on the first run and rebuilt only when
+The environment is .test-venv next to this file. It is built on the first run and rebuilt only when
 requirements-dev.txt or the Python version changes, or when an earlier build did not finish.
 Pytest runs in the directory of this file, so paths among its arguments are relative to it.
+
+Before anything else goes into .test-venv, the script writes a marker file there, and it only ever
+empties a .test-venv that carries this marker. Anything else of that name is left alone, and so is
+the environment whose Python is running this script.
 """
 
 # Old interpreters must be able to parse this file to reach the version check and say what is wrong:
@@ -19,13 +23,18 @@ import sys
 
 REQUIRED_PYTHON = (3, 11)
 EXIT_SETUP_FAILED = 2
-VENV_NAME = ".venv"
+VENV_NAME = ".test-venv"
 REQUIREMENTS_NAME = "requirements-dev.txt"
 # Written only after a complete install, so its absence marks an interrupted or failed build.
 STAMP_NAME = "run_tests.stamp"
+# Written first and removed never, so even a half-built or half-emptied environment shows whose it is.
+MARKER_NAME = "run_tests.marker"
+MARKER_TEXT = b"Created by run_tests.py, which may empty and rebuild this directory.\n"
+# pip can succeed and still put the packages elsewhere, for example with PIP_TARGET.
+REQUIRED_IMPORTS = "import pytest, hypothesis"
 PROGRAM = "run_tests.py"
 
-Paths = collections.namedtuple("Paths", "root venv python stamp requirements")
+Paths = collections.namedtuple("Paths", "root venv python stamp marker requirements")
 
 
 class SetupError(Exception):
@@ -53,6 +62,7 @@ def project_paths(script_path):
         venv=venv,
         python=python,
         stamp=os.path.join(venv, STAMP_NAME),
+        marker=os.path.join(venv, MARKER_NAME),
         requirements=os.path.join(root, REQUIREMENTS_NAME),
     )
 
@@ -93,22 +103,89 @@ def read_requirements(paths):
         )
 
 
-def remove_environment(paths):
+def is_marked(paths):
+    """Whether .test-venv is a real directory holding the marker that this script writes."""
+    # A link could lead the clearing below into a directory that this script never made.
+    if os.path.islink(paths.venv) or not os.path.isdir(paths.venv):
+        return False
+    if os.path.islink(paths.marker) or not os.path.isfile(paths.marker):
+        return False
     try:
-        if os.path.islink(paths.venv) or os.path.isfile(paths.venv):
-            os.remove(paths.venv)
-        elif os.path.isdir(paths.venv):
-            shutil.rmtree(paths.venv)
+        with open(paths.marker, "rb") as marker_file:
+            return marker_file.read(len(MARKER_TEXT) + 1) == MARKER_TEXT
+    except OSError:
+        return False
+
+
+def refuse_unmarked(paths):
+    if os.path.lexists(paths.venv) and not is_marked(paths):
+        raise SetupError(
+            "%s: %s was not created by this script (it has no %s), so it is left untouched.\n"
+            "Move or delete it by hand, then run again." % (PROGRAM, paths.venv, MARKER_NAME)
+        )
+
+
+def is_inside(path, directory):
+    try:
+        return os.path.commonpath([path, directory]) == directory
+    except ValueError:
+        return False
+
+
+def runs_inside(paths, executable, prefix):
+    """Whether this script was started with the Python of the environment."""
+    venv = os.path.normcase(os.path.realpath(paths.venv))
+    places = [prefix]
+    if executable:
+        # The directory, not the file: the python of a venv is usually a link to the base interpreter.
+        places.append(os.path.dirname(os.path.abspath(executable)))
+    return any(is_inside(os.path.normcase(os.path.realpath(place)), venv) for place in places if place)
+
+
+def refuse_rebuild_from_inside(paths, executable, prefix):
+    if runs_inside(paths, executable, prefix):
+        raise SetupError(
+            "%s: %s must be rebuilt, but this script runs on the Python inside it.\n"
+            "Start it with a Python from outside %s, then run again." % (PROGRAM, paths.venv, VENV_NAME)
+        )
+
+
+def create_marked_directory(paths):
+    try:
+        os.mkdir(paths.venv)
+        with open(paths.marker, "wb") as marker_file:
+            marker_file.write(MARKER_TEXT)
     except OSError as error:
         raise SetupError(
-            "%s: cannot remove the outdated environment %s (%s).\nDelete it by hand, then run again."
+            "%s: cannot create %s (%s).\nMake sure the directory is writable, then run again."
             % (PROGRAM, paths.venv, error.strerror or error)
         )
 
 
-def create_environment(paths, run):
+def clear_environment(paths):
+    """Empty a marked environment except for its marker."""
     try:
-        code, _ = run([sys.executable, "-m", "venv", paths.venv], paths.root, True)
+        # The stamp goes first, so that an environment emptied only in part is never reused.
+        if os.path.lexists(paths.stamp):
+            os.remove(paths.stamp)
+        for name in sorted(os.listdir(paths.venv)):
+            path = os.path.join(paths.venv, name)
+            if name == MARKER_NAME:
+                continue
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+    except OSError as error:
+        raise SetupError(
+            "%s: cannot empty the outdated environment %s (%s).\nDelete it by hand, then run again."
+            % (PROGRAM, paths.venv, error.strerror or error)
+        )
+
+
+def create_environment(paths, executable, run):
+    try:
+        code, _ = run([executable, "-m", "venv", paths.venv], paths.root, True)
     except OSError:
         code = None
     if code == 0 and os.path.isfile(paths.python):
@@ -145,6 +222,27 @@ def install_requirements(paths, run):
     )
 
 
+def import_check_command(python):
+    # Isolated mode ignores PYTHONPATH and the user's site-packages: the packages must be in the environment.
+    return [python, "-I", "-c", REQUIRED_IMPORTS]
+
+
+def check_imports(paths, run):
+    try:
+        code, output = run(import_check_command(paths.python), paths.root, True)
+    except OSError as error:
+        code, output = None, str(error.strerror or error)
+    if code == 0:
+        return
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    reason = lines[-1] if lines else "python exited with code %s" % code
+    raise SetupError(
+        "%s: pip finished, but pytest and hypothesis cannot be imported in %s: %s\n"
+        "Unset pip settings that install elsewhere (PIP_TARGET, PIP_PREFIX, PIP_ROOT), then run again."
+        % (PROGRAM, VENV_NAME, reason)
+    )
+
+
 def write_stamp(paths, stamp):
     try:
         with open(paths.stamp, "w") as stamp_file:
@@ -156,16 +254,23 @@ def write_stamp(paths, stamp):
         )
 
 
-def prepare_environment(paths, version_info, run):
+def prepare_environment(paths, version_info, run, executable, prefix):
     stamp = environment_stamp(read_requirements(paths), sys.implementation.name, version_info)
+    refuse_unmarked(paths)
     if not needs_rebuild(paths, stamp):
         return
+    refuse_rebuild_from_inside(paths, executable, prefix)
     message = "%s: building %s from %s; later runs reuse it.\n" % (PROGRAM, VENV_NAME, REQUIREMENTS_NAME)
     sys.stdout.write(message)
     sys.stdout.flush()
-    remove_environment(paths)
-    create_environment(paths, run)
+    # refuse_unmarked has made sure that whatever exists under that name carries the marker.
+    if os.path.lexists(paths.venv):
+        clear_environment(paths)
+    else:
+        create_marked_directory(paths)
+    create_environment(paths, executable, run)
     install_requirements(paths, run)
+    check_imports(paths, run)
     write_stamp(paths, stamp)
 
 
@@ -185,7 +290,7 @@ def report(message):
     sys.stderr.flush()
 
 
-def main(arguments, version_info=None, script_path=None, run=None):
+def main(arguments, version_info=None, script_path=None, run=None, executable=None, prefix=None):
     """Prepare the environment, run pytest in it and return pytest's exit code."""
     version_info = sys.version_info if version_info is None else version_info
     problem = version_problem(version_info)
@@ -194,8 +299,10 @@ def main(arguments, version_info=None, script_path=None, run=None):
         return EXIT_SETUP_FAILED
     paths = project_paths(__file__ if script_path is None else script_path)
     run = run_command if run is None else run
+    executable = sys.executable if executable is None else executable
+    prefix = sys.prefix if prefix is None else prefix
     try:
-        prepare_environment(paths, version_info, run)
+        prepare_environment(paths, version_info, run, executable, prefix)
         return run_pytest(paths, arguments, run)
     except SetupError as error:
         report(str(error))

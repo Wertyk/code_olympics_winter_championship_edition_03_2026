@@ -2,8 +2,9 @@
 __pycache__/
 *.py[cod]
 
-# Test environment created by run_tests.py
-.venv
+# Environments: the one run_tests.py creates, and the usual name for one's own
+.test-venv/
+.venv/
 
 # pytest and Hypothesis
 .pytest_cache/

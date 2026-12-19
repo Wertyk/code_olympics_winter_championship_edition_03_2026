@@ -3,6 +3,7 @@
 import ast
 import importlib.util
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -10,7 +11,8 @@ from typing import Any
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "run_tests.py"
+PROJECT = Path(__file__).resolve().parents[2]
+SCRIPT = PROJECT / "run_tests.py"
 CURRENT = tuple(sys.version_info)
 
 
@@ -29,6 +31,8 @@ def command_kind(command: list[str]) -> str:
     for kind in ("venv", "pip", "pytest"):
         if command[1:3] == ["-m", kind]:
             return kind
+    if command[1:3] == ["-I", "-c"]:
+        return "check"
     raise AssertionError(f"unexpected command: {command!r}")
 
 
@@ -42,6 +46,7 @@ class FakeCommands:
         creates_python: bool = True,
         pip_code: int = 0,
         pip_output: str = "",
+        check_code: int = 0,
         pytest_code: int = 0,
         error: OSError | None = None,
     ) -> None:
@@ -50,6 +55,7 @@ class FakeCommands:
         self.creates_python = creates_python
         self.pip_code = pip_code
         self.pip_output = pip_output
+        self.check_code = check_code
         self.pytest_code = pytest_code
         self.error = error
         self.calls: list[tuple[str, list[str], str]] = []
@@ -66,6 +72,9 @@ class FakeCommands:
             return self.venv_code, "venv says something\n"
         if kind == "pip":
             return self.pip_code, self.pip_output
+        if kind == "check":
+            missing = "ModuleNotFoundError: No module named 'pytest'\n"
+            return self.check_code, missing if self.check_code else ""
         return self.pytest_code, ""
 
     def kinds(self) -> list[str]:
@@ -85,7 +94,13 @@ def paths(script: str) -> Any:
     return run_tests.project_paths(script)
 
 
+def write_marker(paths: Any) -> None:
+    os.makedirs(paths.venv, exist_ok=True)
+    Path(paths.marker).write_bytes(run_tests.MARKER_TEXT)
+
+
 def build_complete_environment(paths: Any, version_info: tuple = CURRENT) -> None:
+    write_marker(paths)
     os.makedirs(os.path.dirname(paths.python), exist_ok=True)
     Path(paths.python).write_text("")
     requirements = Path(paths.requirements).read_bytes()
@@ -220,28 +235,41 @@ def test_an_environment_without_its_python_is_rebuilt(paths: Any) -> None:
     assert run_tests.needs_rebuild(paths, stamp_for(paths)) is True
 
 
-def test_the_environment_lives_in_dot_venv_next_to_the_script(script: str, paths: Any) -> None:
+def test_the_environment_lives_in_dot_test_venv_next_to_the_script(script: str, paths: Any) -> None:
     root = os.path.dirname(os.path.realpath(script))
     assert paths.root == root
-    assert paths.venv == os.path.join(root, ".venv")
+    assert paths.venv == os.path.join(root, ".test-venv")
     assert paths.requirements == os.path.join(root, "requirements-dev.txt")
     assert os.path.dirname(paths.stamp) == paths.venv
+    assert os.path.dirname(paths.marker) == paths.venv
+    assert paths.marker != paths.stamp
     assert os.path.commonpath([paths.python, paths.venv]) == paths.venv
+
+
+def test_the_environment_is_ignored_by_git() -> None:
+    lines = {line.strip() for line in (PROJECT / ".gitignore").read_text(encoding="utf-8").splitlines()}
+    assert lines & {".test-venv", ".test-venv/", "/.test-venv", "/.test-venv/"}
 
 
 # The whole run, with fake commands
 
 
-def test_the_first_run_creates_the_environment_installs_and_runs_pytest(script: str, paths: Any) -> None:
+def test_the_first_run_creates_the_environment_installs_checks_and_runs_pytest(
+    script: str, paths: Any
+) -> None:
     commands = FakeCommands(paths.python, pytest_code=0)
     assert run_tests.main([], script_path=script, run=commands) == 0
-    assert commands.kinds() == ["venv", "pip", "pytest"]
-    venv_command, pip_command, pytest_command = (command for _, command, _ in commands.calls)
+    assert commands.kinds() == ["venv", "pip", "check", "pytest"]
+    venv_command, pip_command, check_command, pytest_command = (command for _, command, _ in commands.calls)
     assert venv_command == [sys.executable, "-m", "venv", paths.venv]
     assert pip_command[0] == paths.python
     assert pip_command[-2:] == ["-r", paths.requirements]
+    assert "--isolated" not in pip_command
+    assert check_command[0] == paths.python
+    assert "pytest" in check_command[-1] and "hypothesis" in check_command[-1]
     assert pytest_command == [paths.python, "-m", "pytest"]
     assert Path(paths.stamp).read_text() == stamp_for(paths)
+    assert Path(paths.marker).read_bytes() == run_tests.MARKER_TEXT
 
 
 def test_a_second_run_only_runs_pytest(script: str, paths: Any) -> None:
@@ -258,26 +286,173 @@ def test_changed_requirements_rebuild_the_environment_from_scratch(script: str, 
     Path(paths.requirements).write_text("pytest==9.2.0\nhypothesis==6.177.1\n")
     commands = FakeCommands(paths.python)
     assert run_tests.main([], script_path=script, run=commands) == 0
-    assert commands.kinds() == ["venv", "pip", "pytest"]
+    assert commands.kinds() == ["venv", "pip", "check", "pytest"]
     assert not leftover.exists()
 
 
 def test_a_half_finished_environment_is_rebuilt_from_scratch(script: str, paths: Any) -> None:
+    write_marker(paths)
     os.makedirs(os.path.dirname(paths.python))
     Path(paths.python).write_text("")
     leftover = Path(paths.venv) / "half-installed.txt"
     leftover.write_text("interrupted")
     commands = FakeCommands(paths.python)
     assert run_tests.main([], script_path=script, run=commands) == 0
-    assert commands.kinds() == ["venv", "pip", "pytest"]
+    assert commands.kinds() == ["venv", "pip", "check", "pytest"]
     assert not leftover.exists()
 
 
-def test_a_dot_venv_file_in_the_way_is_replaced(script: str, paths: Any) -> None:
-    Path(paths.venv).write_text("not a directory")
+def test_a_rebuild_keeps_the_marker_and_the_directory(script: str, paths: Any) -> None:
+    run_tests.main([], script_path=script, run=FakeCommands(paths.python))
+    before = os.stat(paths.venv)
+    Path(paths.requirements).write_text("pytest==9.2.1\n")
+    assert run_tests.main([], script_path=script, run=FakeCommands(paths.python)) == 0
+    after = os.stat(paths.venv)
+    assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+    assert Path(paths.marker).read_bytes() == run_tests.MARKER_TEXT
+
+
+def test_the_marker_is_written_before_the_environment_is_created(script: str, paths: Any) -> None:
+    commands = FakeCommands(paths.python)
+    marker_seen = []
+
+    def run(command: list[str], cwd: str, capture: bool) -> tuple[int, str]:
+        marker_seen.append(Path(paths.marker).read_bytes() == run_tests.MARKER_TEXT)
+        return commands(command, cwd, capture)
+
+    assert run_tests.main([], script_path=script, run=run) == 0
+    assert commands.kinds()[0] == "venv"
+    assert marker_seen == [True] * 4
+
+
+def test_a_clearing_that_fails_keeps_the_marker_leaves_no_stamp_and_is_retried(
+    script: str, paths: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_tests.main([], script_path=script, run=FakeCommands(paths.python))
+    Path(paths.requirements).write_text("pytest==9.2.1\n")
+
+    def refuse(path: str, *args: Any, **kwargs: Any) -> None:
+        raise PermissionError(13, "Permission denied", path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run_tests.shutil, "rmtree", refuse)
+        commands = FakeCommands(paths.python)
+        assert run_tests.main([], script_path=script, run=commands) == 2
+    assert commands.calls == []
+    assert 1 <= len(stderr_lines(capsys)) <= 2
+    assert Path(paths.marker).read_bytes() == run_tests.MARKER_TEXT
+    assert not os.path.exists(paths.stamp)
     commands = FakeCommands(paths.python)
     assert run_tests.main([], script_path=script, run=commands) == 0
-    assert commands.kinds() == ["venv", "pip", "pytest"]
+    assert commands.kinds() == ["venv", "pip", "check", "pytest"]
+
+
+# Only what the script made is ever removed
+
+
+def test_a_users_own_dot_venv_is_never_touched(script: str, paths: Any) -> None:
+    own = Path(paths.root) / ".venv"
+    (own / "bin").mkdir(parents=True)
+    (own / "bin" / "python").write_text("the user's interpreter")
+    commands = FakeCommands(paths.python)
+    assert run_tests.main([], script_path=script, run=commands) == 0
+    assert (own / "bin" / "python").read_text() == "the user's interpreter"
+    assert all(str(own) not in " ".join(command) for _, command, _ in commands.calls)
+
+
+def make_unmarked_directory(paths: Any) -> Path:
+    Path(paths.venv).mkdir()
+    precious = Path(paths.venv) / "notes.txt"
+    precious.write_text("mine")
+    return precious
+
+
+def make_unmarked_file(paths: Any) -> Path:
+    Path(paths.venv).write_text("not a directory")
+    return Path(paths.venv)
+
+
+def make_wrong_marker(paths: Any) -> Path:
+    Path(paths.venv).mkdir()
+    Path(paths.marker).write_text("something else")
+    return Path(paths.marker)
+
+
+def make_marker_directory(paths: Any) -> Path:
+    os.makedirs(paths.marker)
+    precious = Path(paths.marker) / "notes.txt"
+    precious.write_text("mine")
+    return precious
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(make_unmarked_directory, id="directory without marker"),
+        pytest.param(make_unmarked_file, id="file"),
+        pytest.param(make_wrong_marker, id="marker with other content"),
+        pytest.param(make_marker_directory, id="marker that is a directory"),
+    ],
+)
+def test_a_test_venv_without_the_marker_is_left_untouched_and_exits_2(
+    script: str, paths: Any, capsys: pytest.CaptureFixture[str], make: Any
+) -> None:
+    precious = make(paths)
+    content = precious.read_bytes()
+    listing = sorted(os.listdir(paths.venv)) if os.path.isdir(paths.venv) else None
+    commands = FakeCommands(paths.python)
+    assert run_tests.main([], script_path=script, run=commands) == 2
+    lines = stderr_lines(capsys)
+    assert 1 <= len(lines) <= 2
+    assert ".test-venv" in lines[0]
+    assert commands.calls == []
+    assert precious.read_bytes() == content
+    assert (sorted(os.listdir(paths.venv)) if os.path.isdir(paths.venv) else None) == listing
+
+
+def test_a_test_venv_that_is_a_link_to_a_marked_directory_is_left_untouched_and_exits_2(
+    script: str, paths: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / os.path.basename(paths.marker)).write_bytes(run_tests.MARKER_TEXT)
+    (elsewhere / "notes.txt").write_text("mine")
+    try:
+        os.symlink(str(elsewhere), paths.venv, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system cannot create symbolic links")
+    commands = FakeCommands(paths.python)
+    assert run_tests.main([], script_path=script, run=commands) == 2
+    assert 1 <= len(stderr_lines(capsys)) <= 2
+    assert commands.calls == []
+    assert sorted(os.listdir(elsewhere)) == sorted([os.path.basename(paths.marker), "notes.txt"])
+
+
+@pytest.mark.parametrize("inside", ["executable", "prefix"])
+def test_a_rebuild_while_running_on_the_python_inside_is_refused_and_exits_2(
+    script: str, paths: Any, capsys: pytest.CaptureFixture[str], inside: str
+) -> None:
+    run_tests.main([], script_path=script, run=FakeCommands(paths.python))
+    Path(paths.requirements).write_text("pytest==9.2.1\n")
+    executable = paths.python if inside == "executable" else sys.executable
+    prefix = paths.venv if inside == "prefix" else sys.prefix
+    commands = FakeCommands(paths.python)
+    code = run_tests.main([], script_path=script, run=commands, executable=executable, prefix=prefix)
+    assert code == 2
+    lines = stderr_lines(capsys)
+    assert 1 <= len(lines) <= 2
+    assert ".test-venv" in lines[0]
+    assert commands.calls == []
+    assert os.path.isfile(paths.python)
+    assert os.path.isfile(paths.stamp)
+
+
+def test_the_python_inside_runs_the_tests_when_no_rebuild_is_needed(script: str, paths: Any) -> None:
+    run_tests.main([], script_path=script, run=FakeCommands(paths.python))
+    commands = FakeCommands(paths.python)
+    code = run_tests.main([], script_path=script, run=commands, executable=paths.python, prefix=paths.venv)
+    assert code == 0
+    assert commands.kinds() == ["pytest"]
 
 
 @pytest.mark.parametrize("pytest_code", [0, 1, 5])
@@ -298,7 +473,7 @@ def test_the_script_works_from_any_current_directory(
     monkeypatch.chdir(elsewhere)
     commands = FakeCommands(paths.python)
     assert run_tests.main([], script_path=script, run=commands) == 0
-    assert [cwd for _, _, cwd in commands.calls] == [paths.root] * 3
+    assert [cwd for _, _, cwd in commands.calls] == [paths.root] * 4
     assert os.path.isabs(paths.venv)
     assert os.listdir(elsewhere) == []
 
@@ -345,7 +520,52 @@ def test_a_failed_install_is_retried_on_the_next_run(script: str, paths: Any) ->
     run_tests.main([], script_path=script, run=FakeCommands(paths.python, pip_code=1))
     commands = FakeCommands(paths.python)
     assert run_tests.main([], script_path=script, run=commands) == 0
-    assert commands.kinds() == ["venv", "pip", "pytest"]
+    assert commands.kinds() == ["venv", "pip", "check", "pytest"]
+
+
+def test_an_install_that_the_new_python_cannot_import_writes_no_stamp_and_exits_2(
+    script: str, paths: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    commands = FakeCommands(paths.python, check_code=1)
+    assert run_tests.main([], script_path=script, run=commands) == 2
+    lines = stderr_lines(capsys)
+    assert 1 <= len(lines) <= 2
+    assert "pytest" in lines[0]
+    assert commands.kinds() == ["venv", "pip", "check"]
+    assert not os.path.exists(paths.stamp)
+    retry = FakeCommands(paths.python)
+    assert run_tests.main([], script_path=script, run=retry) == 0
+    assert retry.kinds() == ["venv", "pip", "check", "pytest"]
+
+
+# The import check and the settings, with real interpreters
+
+
+def test_the_import_check_passes_on_a_python_that_has_pytest_and_hypothesis(tmp_path: Path) -> None:
+    command = run_tests.import_check_command(sys.executable)
+    assert run_tests.run_command(command, str(tmp_path), True)[0] == 0
+
+
+def test_the_import_check_fails_on_a_python_without_pytest_and_hypothesis(tmp_path: Path) -> None:
+    # What pip leaves behind when a setting such as PIP_TARGET sends the packages elsewhere.
+    bare = run_tests.project_paths(str(tmp_path / "run_tests.py"))
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", bare.venv], check=True)
+    command = run_tests.import_check_command(bare.python)
+    assert run_tests.run_command(command, str(tmp_path), True)[0] != 0
+
+
+def test_proxy_and_index_settings_reach_the_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = {
+        "HTTPS_PROXY": "http://proxy.invalid:3128",
+        "PIP_INDEX_URL": "https://index.invalid/simple",
+        "PIP_EXTRA_INDEX_URL": "https://extra.invalid/simple",
+    }
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    show = "import os; print(' '.join(os.environ[name] for name in %r))" % sorted(settings)
+    code, output = run_tests.run_command([sys.executable, "-c", show], str(tmp_path), True)
+    assert code == 0
+    assert output.split() == [settings[name] for name in sorted(settings)]
 
 
 def test_a_command_that_cannot_start_is_explained_in_at_most_two_lines_and_exits_2(
