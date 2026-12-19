@@ -139,7 +139,8 @@ A certificate file goes through stages 1 to 3. `verify` checks the race file com
 
 A message has the form `error[CODE] LOCATION: explanation`. The location is a line and a column for `E_DEPTH` and
 `E_JSON`, the file name for the other codes of stage 1, and a JSON path such as `$.clocks[0].id` from stage 2 on.
-For an unknown sync on the command line it is the option, `--sync` or `--assume`. Text taken from the input is escaped to ASCII and cut to 40 characters.
+For an unknown sync on the command line it is the option, `--sync` or `--assume`. Text taken from the input is escaped to ASCII and
+cut to 40 characters; of a file name the end is kept, since that is the part that tells files apart.
 
 ## 4. Verdicts
 
@@ -382,6 +383,7 @@ Each certificate can be checked with `verify --assume` (section 8) against the o
 finishproof audit RACE [--assume ID=K] [--proof FILE] [--json]
 finishproof verify RACE CERTIFICATE [--assume ID=K] [--json]
 finishproof threshold RACE --sync ID [--json]
+finishproof --help
 finishproof --version
 ```
 
@@ -394,7 +396,11 @@ finishproof --version
 - Output is ASCII. With `--json`, standard output holds one JSON document and nothing else.
 - Errors (exit codes 1 and 2) go to standard error, and then standard output stays empty.
   `INCONSISTENT` and a rejected certificate are answers, so they go to standard output.
-- If standard output is closed early, the program stops without a traceback.
+- If standard output is closed early, the program stops without a traceback. If it cannot be written for another reason,
+  such as a full disk, that is `E_IO`.
+- `--help` also works after a command. Without a command the same help goes to standard error, with exit code 2.
+- The first line of a text answer is the result in capitals and one sentence that says it in words. After an assumption it
+  is preceded by the line that names the assumption.
 
 | Exit code | Meaning |
 |---:|---|
