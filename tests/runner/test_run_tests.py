@@ -2,6 +2,7 @@
 
 import ast
 import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -313,6 +314,32 @@ def test_mutation_reuses_its_environment_until_either_requirements_file_changes(
         assert commands.kinds() == ["mutmut"]
 
 
+def test_mutation_announces_the_work_and_duration_before_running_mutmut(
+    script: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = run_tests.project_paths(script, mutation=True)
+    Path(paths.requirements).write_text("mutmut==3.10.0\n")
+    commands = FakeCommands(paths.python)
+
+    def observe(command: list[str], cwd: str, capture: bool) -> tuple[int, str]:
+        if command_kind(command) == "mutmut":
+            notice = output.getvalue().decode("ascii")
+            assert len(notice.splitlines()) == 1
+            assert "mutmut" in notice and "tests" in notice
+            assert "one to two minutes" in notice
+        return commands(command, cwd, capture)
+
+    # A buffered stream makes the notice observable here only if the runner has flushed it.
+    output = io.BytesIO()
+    with io.TextIOWrapper(output, encoding="ascii") as stream, monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", stream)
+        assert run_tests.main(["--mutation"], script_path=script, run=observe) == 0
+        stream.flush()
+        assert len(output.getvalue().splitlines()) == 1
+    assert commands.kinds()[-1] == "mutmut"
+    assert not capsys.readouterr().err
+
+
 def test_mutmut_incompatibility_at_startup_is_one_line_even_with_a_traceback(
     script: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -327,7 +354,8 @@ def test_mutmut_incompatibility_at_startup_is_one_line_even_with_a_traceback(
 
     assert run_tests.main(["--mutation"], script_path=script, run=unsupported) == 2
     captured = capsys.readouterr()
-    assert captured.out == ""
+    assert len(captured.out.splitlines()) == 1 and "one to two minutes" in captured.out
+    assert "Traceback" not in captured.out + captured.err
     assert len(captured.err.splitlines()) == 1
     assert "mutmut" in captured.err and "Python" in captured.err and "unsupported" in captured.err
 

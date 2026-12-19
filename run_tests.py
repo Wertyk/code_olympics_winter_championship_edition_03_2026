@@ -314,6 +314,10 @@ def run_mutation(paths, run):
     # type: (Paths, collections.abc.Callable[[list[str], str, bool], tuple[int, str]]) -> int
     # A Python incompatibility can surface after import, when mutmut starts its workers.
     command = [paths.python, "-m", "mutmut", "run", "--max-children", "4"]
+    print(
+        "mutmut checks whether the tests catch changes to the domain code. Allow one to two minutes.",
+        flush=True,
+    )
     try:
         code, output = run(command, paths.root, True)
     except OSError as error:
