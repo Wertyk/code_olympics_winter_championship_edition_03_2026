@@ -27,3 +27,19 @@ addopts = ["--import-mode=importlib"]
 # Unknown markers and options, unexpected passes and duplicate parameter ids are errors.
 strict = true
 filterwarnings = ["error"]
+
+[tool.mutmut]
+source_paths = ["src/finishproof"]
+only_mutate = [
+    "src/finishproof/domain/constraints.py",
+    "src/finishproof/domain/solver.py",
+    "src/finishproof/domain/verdict.py",
+    "src/finishproof/domain/certificate.py",
+    "src/finishproof/domain/verifier.py",
+    "src/finishproof/domain/threshold.py",
+]
+pytest_add_cli_args_test_selection = [
+    "tests/domain",
+    "--deselect=tests/domain/test_solver.py::test_processes_with_different_hash_seeds_give_the_same_results",
+    "--deselect=tests/domain/test_certificate.py::test_the_certificate_types_load_none_of_the_modules",
+]

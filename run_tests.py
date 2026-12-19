@@ -1,14 +1,15 @@
 """Run the FinishProof test suite in its own virtual environment.
 
 Usage: python3 run_tests.py [PYTEST ARGUMENTS]
+       python3 run_tests.py --mutation
 
 The environment is .test-venv next to this file. It is built on the first run and rebuilt only when
 requirements-dev.txt or the Python version changes, or when an earlier build did not finish.
 Pytest runs in the directory of this file, so paths among its arguments are relative to it.
+Mutation tests use .mutation-venv and requirements-mutation.txt in addition to the test dependencies.
 
-Before anything else goes into .test-venv, the script writes a marker file there, and it only ever
-empties a .test-venv that carries this marker. Anything else of that name is left alone, and so is
-the environment whose Python is running this script.
+Before installing anything the script writes a marker. It only ever empties an environment that carries
+this marker. It also leaves alone the environment whose Python is running this script.
 """
 
 # Old interpreters must be able to parse this file to reach the version check and say what is wrong:
@@ -34,7 +35,7 @@ MARKER_TEXT = b"Created by run_tests.py, which may empty and rebuild this direct
 REQUIRED_IMPORTS = "import pytest, hypothesis"
 PROGRAM = "run_tests.py"
 
-Paths = collections.namedtuple("Paths", "root venv python stamp marker requirements")
+Paths = collections.namedtuple("Paths", "root venv python stamp marker requirements mutation")
 
 
 class SetupError(Exception):
@@ -50,9 +51,11 @@ def version_problem(version_info):
     return "%s: FinishProof needs Python %s or newer, but this is Python %s." % (PROGRAM, needed, found)
 
 
-def project_paths(script_path):
+def project_paths(script_path, mutation=False):
+    # type: (str, bool) -> Paths
     root = os.path.dirname(os.path.realpath(script_path))
-    venv = os.path.join(root, VENV_NAME)
+    venv = os.path.join(root, ".mutation-venv" if mutation else VENV_NAME)
+    requirements = "requirements-mutation.txt" if mutation else REQUIREMENTS_NAME
     if os.name == "nt":
         python = os.path.join(venv, "Scripts", "python.exe")
     else:
@@ -63,7 +66,8 @@ def project_paths(script_path):
         python=python,
         stamp=os.path.join(venv, STAMP_NAME),
         marker=os.path.join(venv, MARKER_NAME),
-        requirements=os.path.join(root, REQUIREMENTS_NAME),
+        requirements=os.path.join(root, requirements),
+        mutation=mutation,
     )
 
 
@@ -92,19 +96,29 @@ def run_command(command, cwd, capture):
     return completed.returncode, completed.stdout.decode("utf-8", "replace")
 
 
-def read_requirements(paths):
+def read_requirements_file(path):
+    # type: (str) -> bytes
     try:
-        with open(paths.requirements, "rb") as requirements_file:
+        with open(path, "rb") as requirements_file:
             return requirements_file.read()
     except OSError as error:
         raise SetupError(
             "%s: cannot read %s (%s).\nRestore the file from the repository, then run again."
-            % (PROGRAM, paths.requirements, error.strerror or error)
+            % (PROGRAM, path, error.strerror or error)
         )
 
 
+def read_requirements(paths):
+    # type: (Paths) -> bytes
+    requirements = read_requirements_file(paths.requirements)
+    if paths.mutation:
+        # pip follows the -r include, so a change in either file invalidates the stamp.
+        requirements += b"\0" + read_requirements_file(os.path.join(paths.root, REQUIREMENTS_NAME))
+    return requirements
+
+
 def is_marked(paths):
-    """Whether .test-venv is a real directory holding the marker that this script writes."""
+    """Whether the environment is a real directory holding the marker that this script writes."""
     # A link could lead the clearing below into a directory that this script never made.
     if os.path.islink(paths.venv) or not os.path.isdir(paths.venv):
         return False
@@ -146,7 +160,8 @@ def refuse_rebuild_from_inside(paths, executable, prefix):
     if runs_inside(paths, executable, prefix):
         raise SetupError(
             "%s: %s must be rebuilt, but this script runs on the Python inside it.\n"
-            "Start it with a Python from outside %s, then run again." % (PROGRAM, paths.venv, VENV_NAME)
+            "Start it with a Python from outside %s, then run again."
+            % (PROGRAM, paths.venv, os.path.basename(paths.venv))
         )
 
 
@@ -218,24 +233,33 @@ def install_requirements(paths, run):
     raise SetupError(
         "%s: could not install %s into %s: %s\n"
         "Check that this machine can reach PyPI (network, proxy, PIP_INDEX_URL), then run again."
-        % (PROGRAM, REQUIREMENTS_NAME, VENV_NAME, reason)
+        % (PROGRAM, os.path.basename(paths.requirements), os.path.basename(paths.venv), reason)
     )
 
 
-def import_check_command(python):
+def import_check_command(python, mutation=False):
+    # type: (str, bool) -> list[str]
     # Isolated mode ignores PYTHONPATH and the user's site-packages: the packages must be in the environment.
-    return [python, "-I", "-c", REQUIRED_IMPORTS]
+    imports = REQUIRED_IMPORTS + (", mutmut.__main__" if mutation else "")
+    return [python, "-I", "-c", imports]
+
+
+def last_line(output, code):
+    # type: (str, int | None) -> str
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return lines[-1] if lines else "python exited with code %s" % code
 
 
 def check_imports(paths, run):
     try:
-        code, output = run(import_check_command(paths.python), paths.root, True)
+        code, output = run(import_check_command(paths.python, paths.mutation), paths.root, True)
     except OSError as error:
         code, output = None, str(error.strerror or error)
     if code == 0:
         return
-    lines = [line.strip() for line in output.splitlines() if line.strip()]
-    reason = lines[-1] if lines else "python exited with code %s" % code
+    reason = last_line(output, code)
+    if paths.mutation:
+        raise SetupError(reason)
     raise SetupError(
         "%s: pip finished, but pytest and hypothesis cannot be imported in %s: %s\n"
         "Unset pip settings that install elsewhere (PIP_TARGET, PIP_PREFIX, PIP_ROOT), then run again."
@@ -260,9 +284,10 @@ def prepare_environment(paths, version_info, run, executable, prefix):
     if not needs_rebuild(paths, stamp):
         return
     refuse_rebuild_from_inside(paths, executable, prefix)
-    message = "%s: building %s from %s; later runs reuse it.\n" % (PROGRAM, VENV_NAME, REQUIREMENTS_NAME)
-    sys.stdout.write(message)
-    sys.stdout.flush()
+    if not paths.mutation:
+        message = "%s: building %s from %s; later runs reuse it.\n" % (PROGRAM, VENV_NAME, REQUIREMENTS_NAME)
+        sys.stdout.write(message)
+        sys.stdout.flush()
     # refuse_unmarked has made sure that whatever exists under that name carries the marker.
     if os.path.lexists(paths.venv):
         clear_environment(paths)
@@ -285,27 +310,49 @@ def run_pytest(paths, arguments, run):
     return code
 
 
+def run_mutation(paths, run):
+    # type: (Paths, collections.abc.Callable[[list[str], str, bool], tuple[int, str]]) -> int
+    # A Python incompatibility can surface after import, when mutmut starts its workers.
+    command = [paths.python, "-m", "mutmut", "run", "--max-children", "4"]
+    try:
+        code, output = run(command, paths.root, True)
+    except OSError as error:
+        raise SetupError(str(error.strerror or error))
+    if code and code != 130:
+        raise SetupError(last_line(output, code))
+    sys.stdout.write(output)
+    return code
+
+
 def report(message):
     sys.stderr.write(message + "\n")
     sys.stderr.flush()
 
 
 def main(arguments, version_info=None, script_path=None, run=None, executable=None, prefix=None):
-    """Prepare the environment, run pytest in it and return pytest's exit code."""
+    """Prepare the selected environment and run pytest or mutmut in it."""
     version_info = sys.version_info if version_info is None else version_info
     problem = version_problem(version_info)
     if problem is not None:
         report(problem)
         return EXIT_SETUP_FAILED
-    paths = project_paths(__file__ if script_path is None else script_path)
+    arguments = list(arguments)
+    paths = project_paths(__file__ if script_path is None else script_path, arguments == ["--mutation"])
     run = run_command if run is None else run
     executable = sys.executable if executable is None else executable
     prefix = sys.prefix if prefix is None else prefix
     try:
         prepare_environment(paths, version_info, run, executable, prefix)
+        if paths.mutation:
+            return run_mutation(paths, run)
         return run_pytest(paths, arguments, run)
     except SetupError as error:
-        report(str(error))
+        if paths.mutation:
+            version = ".".join(str(part) for part in version_info[:3])
+            reason = str(error).splitlines()[0]
+            report("%s: cannot run mutmut on Python %s: %s" % (PROGRAM, version, reason))
+        else:
+            report(str(error))
         return EXIT_SETUP_FAILED
 
 

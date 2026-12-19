@@ -4,6 +4,7 @@ __pycache__/
 
 # Environments: the one run_tests.py creates, and the usual name for one's own
 .test-venv/
+.mutation-venv/
 .venv/
 
 # pytest and Hypothesis

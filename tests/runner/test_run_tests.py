@@ -28,7 +28,7 @@ run_tests = load_script()
 
 
 def command_kind(command: list[str]) -> str:
-    for kind in ("venv", "pip", "pytest"):
+    for kind in ("venv", "pip", "pytest", "mutmut"):
         if command[1:3] == ["-m", kind]:
             return kind
     if command[1:3] == ["-I", "-c"]:
@@ -277,6 +277,74 @@ def test_a_second_run_only_runs_pytest(script: str, paths: Any) -> None:
     commands = FakeCommands(paths.python)
     assert run_tests.main([], script_path=script, run=commands) == 0
     assert commands.kinds() == ["pytest"]
+
+
+def test_mutation_runs_mutmut_in_its_own_environment_and_leaves_pytest_alone(
+    script: str, paths: Any
+) -> None:
+    requirements = Path(paths.root) / "requirements-mutation.txt"
+    requirements.write_text("-r requirements-dev.txt\nmutmut==3.10.0\n")
+    build_complete_environment(paths)
+    python = paths.python.replace(".test-venv", ".mutation-venv")
+    commands = FakeCommands(python)
+    assert run_tests.main(["--mutation"], script_path=script, run=commands) == 0
+    assert commands.kinds() == ["venv", "pip", "check", "mutmut"]
+    assert commands.calls[1][1][-2:] == ["-r", str(requirements)]
+    assert "mutmut" in commands.calls[2][1][-1]
+    assert commands.calls[-1][1][:4] == [python, "-m", "mutmut", "run"]
+
+    commands = FakeCommands(paths.python)
+    assert run_tests.main([], script_path=script, run=commands) == 0
+    assert commands.kinds() == ["pytest"]
+
+
+def test_mutation_reuses_its_environment_until_either_requirements_file_changes(script: str) -> None:
+    paths = run_tests.project_paths(script, mutation=True)
+    mutation = Path(paths.requirements)
+    mutation.write_text("-r requirements-dev.txt\nmutmut==3.10.0\n")
+    for changed in (None, mutation, Path(paths.root) / "requirements-dev.txt"):
+        if changed:
+            changed.write_text(changed.read_text() + "\n")
+        commands = FakeCommands(paths.python)
+        assert run_tests.main(["--mutation"], script_path=script, run=commands) == 0
+        assert commands.kinds() == ["venv", "pip", "check", "mutmut"]
+        commands = FakeCommands(paths.python)
+        assert run_tests.main(["--mutation"], script_path=script, run=commands) == 0
+        assert commands.kinds() == ["mutmut"]
+
+
+def test_mutmut_incompatibility_at_startup_is_one_line_even_with_a_traceback(
+    script: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = run_tests.project_paths(script, mutation=True)
+    Path(paths.requirements).write_text("mutmut==3.10.0\n")
+    commands = FakeCommands(paths.python)
+
+    def unsupported(command: list[str], cwd: str, capture: bool) -> tuple[int, str]:
+        if command_kind(command) == "mutmut":
+            return 1, "Traceback (most recent call last):\nRuntimeError: unsupported Python version\n"
+        return commands(command, cwd, capture)
+
+    assert run_tests.main(["--mutation"], script_path=script, run=unsupported) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+    assert "mutmut" in captured.err and "Python" in captured.err and "unsupported" in captured.err
+
+
+@pytest.mark.parametrize("failure", ["pip", "check"])
+def test_unavailable_mutmut_explains_the_problem_in_one_line_and_exits_2(
+    script: str, paths: Any, failure: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (Path(paths.root) / "requirements-mutation.txt").write_text("mutmut==3.10.0\n")
+    python = paths.python.replace(".test-venv", ".mutation-venv")
+    commands = FakeCommands(python, pip_code=int(failure == "pip"), check_code=int(failure == "check"))
+    assert run_tests.main(["--mutation"], script_path=script, run=commands) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1
+    assert "mutmut" in captured.err and "Python" in captured.err
+    assert commands.kinds()[-1] == failure
 
 
 def test_changed_requirements_rebuild_the_environment_from_scratch(script: str, paths: Any) -> None:
