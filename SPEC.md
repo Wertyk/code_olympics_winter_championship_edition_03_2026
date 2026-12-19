@@ -9,8 +9,8 @@ Two racers were timed by imperfect clocks. Does it follow from the measurements 
 
 FinishProof answers with exactly one verdict and evidence for it:
 
-- if a winner is certain, a proof built from the original measurements;
-- if not, two concrete scenarios that satisfy every measurement and end differently;
+- if only one outcome is possible, be it a win or a tie, a proof built from the original measurements;
+- if several are possible, concrete scenarios that satisfy every measurement and end differently;
 - if the measurements contradict each other, the measurements that cannot all be true.
 
 ## 2. Model
@@ -89,6 +89,7 @@ Rules:
 | Absolute value of a number in a race file | 1 000 000 000 000 |
 | Absolute value of a number in a certificate | 10 000 000 000 000 |
 
+The outermost object is level 1, and every object or list inside another adds one. A race has 4 levels.
 A value exactly at a limit is accepted. One past it is rejected. No more than one byte beyond the file limit is read.
 
 Time budget at these limits: 2 seconds for `audit` and for `verify`, 10 seconds for `threshold`.
@@ -132,11 +133,13 @@ Checks run in four stages. A stage starts only if the previous one found nothing
 
 Stage 1 checks in the order shown. Stage 3 looks at `version` before anything else, so a file of a future version is
 reported as `E_VERSION`. If one stage has several errors, the same file always gives the same one.
-A certificate file goes through stages 1 to 3.
+A `unit` that is not a string is `E_TYPE`, and any other string than `"ms"` is `E_UNIT`; `version` likewise.
+
+A certificate file goes through stages 1 to 3. `verify` checks the race file completely before it opens the certificate.
 
 A message has the form `error[CODE] LOCATION: explanation`. The location is a line and a column for `E_DEPTH` and
 `E_JSON`, the file name for the other codes of stage 1, and a JSON path such as `$.clocks[0].id` from stage 2 on.
-For an unknown `--sync` it is `--sync`. Text taken from the input is escaped to ASCII and cut to 40 characters.
+For an unknown sync on the command line it is the option, `--sync` or `--assume`. Text taken from the input is escaped to ASCII and cut to 40 characters.
 
 ## 4. Verdicts
 
@@ -215,8 +218,14 @@ Every scenario lists every clock and every event of the race, and nothing else.
 {"version": 1, "query": ["A", "B"], "verdict": "INCONSISTENT", "conflict": []}
 ```
 
-`conflict` is a closed path with a negative weight. It proves `0 <= w` for a negative `w`, which is impossible.
+`conflict` is a closed path with a negative weight: every step starts where the previous one ended, and the last one
+returns to the start of the first. It proves `0 <= w` for a negative `w`, which is impossible.
 (Again shown empty for brevity; see 6.5.) The conflict is not promised to be the shortest one.
+
+In both variants every field shown is required and no other is allowed, at every level; only `tie` may be `null`.
+Which of the two variants applies is decided by `verdict`. What breaks this shape is an input error (`E_FIELD`, `E_TYPE`).
+The keys of `corrections` and `times` are identifiers, not fields: a missing or an extra one depends on the race and is
+therefore a rejection (`R_SCENARIO_SHAPE`).
 
 ### 5.4 Verification
 
@@ -227,14 +236,14 @@ and does not use the solver. It rejects with the first reason that applies:
 |---|---|
 | `R_QUERY` | The certificate answers a different query |
 | `R_UNKNOWN_STEP` | A step names a measurement that the race does not have |
-| `R_BROKEN_CHAIN` | A chain is empty, has a gap, or starts or ends at the wrong place |
+| `R_BROKEN_CHAIN` | A chain is empty, a step does not start where the previous one ended, or the chain starts or ends at the wrong place |
 | `R_CHAIN_WEIGHT` | The weight of a chain is not the claimed bound |
 | `R_SCENARIO_SHAPE` | A scenario lacks a clock or an event, or has an extra one |
 | `R_SCENARIO_VIOLATION` | A scenario breaks a measurement |
 | `R_SCENARIO_GAP` | A scenario does not have the gap it is supposed to have |
-| `R_TIE` | The tie scenario is missing, or present when a tie is impossible |
+| `R_TIE` | The tie scenario is `null` although a tie is possible, or present although it is not |
 | `R_VERDICT` | The verdict does not follow from the bounds |
-| `R_OPEN_CYCLE` | The conflict is empty or does not return to its start |
+| `R_OPEN_CYCLE` | The conflict is empty, a step does not start where the previous one ended, or the last step does not return to the start of the first |
 | `R_CYCLE_WEIGHT` | The weight of the conflict is not negative |
 
 A file that does not have the shape of a certificate is an input error (section 3.3), not a rejection.
@@ -342,9 +351,23 @@ A larger `k` only adds scenarios, so once a winner stops being proven, no larger
 `smallest_consistent_k` is the smallest `k` for which a scenario exists. Below it the race is contradictory,
 and a contradiction is not a proof of a win.
 
-`AT_MOST` comes with a certificate for the race at `k`, and with a scenario for `k + 1` in which the winner does not win.
-`ALWAYS` and `INCONSISTENT` come with a certificate for the race without the sync.
-`NEVER` comes with a certificate for the race at `smallest_consistent_k`.
+No two corrections differ by more than 2 000 000 000 000, so a race without the sync is the same as the race at
+`k = 2 000 000 000 000`. That value is written `K` below. No larger `k` needs to be considered.
+
+Each part of the answer has its own evidence:
+
+| Result | `winner` | `k` | `smallest_consistent_k` | Certificate for the race at | Counterexample |
+|---|---|---|---|---|---|
+| `ALWAYS` | event | `null` | number | `K` | `null` |
+| `AT_MOST` | event | number | number | `k` | at `k + 1` |
+| `NEVER` | `null` | `null` | number | `smallest_consistent_k` | `null` |
+| `INCONSISTENT` | `null` | `null` | `null` | `K` | `null` |
+
+- The counterexample is a scenario at `k + 1` in which the winner does not win.
+- When `smallest_consistent_k` is a positive number `m`, a conflict certificate for the race at `m - 1` shows that nothing
+  smaller is consistent. Otherwise this certificate is `null`.
+
+Each certificate can be checked with `verify --assume` (section 8) against the original race file.
 
 | Race | Result |
 |---|---|
@@ -356,14 +379,18 @@ and a contradiction is not a proof of a win.
 ## 8. Command line
 
 ```
-finishproof audit RACE [--proof FILE] [--json]
-finishproof verify RACE CERTIFICATE [--json]
+finishproof audit RACE [--assume ID=K] [--proof FILE] [--json]
+finishproof verify RACE CERTIFICATE [--assume ID=K] [--json]
 finishproof threshold RACE --sync ID [--json]
 finishproof --version
 ```
 
 - `-` in place of one file name reads standard input. It may be used once per command.
+- `--assume ID=K` treats the race as if the range of sync `ID` were `[-K, K]`, with `K` from 0 to 2 000 000 000 000.
+  It answers "what if these clocks agreed within `K` ms", and the output says that it is an assumption. An unknown sync is
+  `E_REFERENCE`.
 - `--proof FILE` writes the certificate. An existing file is replaced, unless it is the race file itself (`E_IO`).
+  `--proof -` is a wrong argument: `-` stands for input only.
 - Output is ASCII. With `--json`, standard output holds one JSON document and nothing else.
 - Errors (exit codes 1 and 2) go to standard error, and then standard output stays empty.
   `INCONSISTENT` and a rejected certificate are answers, so they go to standard output.
@@ -383,9 +410,9 @@ JSON output:
 
 | Command | Fields |
 |---|---|
-| `audit` | `verdict`, `a`, `b`, `gap` (`[lower, upper]` or `null`), `possible` (from `"A"`, `"TIE"`, `"B"`, in this order), `recorded_lead` (or `null`), `certificate` |
-| `verify` | `result` (`"VERIFIED"` or `"REJECTED"`), `verdict` (the one in the certificate), `reason`, `detail` (both `null` when verified) |
-| `threshold` | `sync`, `result`, `winner` (event name or `null`), `k`, `smallest_consistent_k` (both may be `null`), `certificate`, `counterexample` (`{"k", "gap", "scenario"}` or `null`) |
+| `audit` | `verdict`, `a`, `b`, `gap` (`[lower, upper]` or `null`), `possible` (from `"A"`, `"TIE"`, `"B"`, in this order), `recorded_lead` (or `null`), `assume` (`{"sync", "k"}` or `null`), `certificate` |
+| `verify` | `result` (`"VERIFIED"` or `"REJECTED"`), `verdict` (the one in the certificate), `reason`, `detail` (both `null` when verified), `assume` |
+| `threshold` | `sync`, `result`, `winner`, `k`, `smallest_consistent_k`, `certificate_k` (the `k` that the certificate is about), `certificate`, `counterexample` (`{"k", "gap", "scenario"}` or `null`), `conflict_below` (the certificate at `smallest_consistent_k - 1` or `null`) |
 
 ## 9. Not supported
 
