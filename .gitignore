@@ -14,6 +14,8 @@ __pycache__/
 # mutmut (version 3 writes mutants/, version 2 writes .mutmut-cache)
 mutants/
 .mutmut-cache
+
+# pip install . and the proof that the README commands write
 build/
 *.egg-info/
 proof.json
